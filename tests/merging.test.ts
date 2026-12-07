@@ -106,7 +106,7 @@ describe('one PR at a time in a native Stack', () => {
     const result = await gate(gh, api.pr);
     expect(result.reasons.join('\n')).toContain('先合并下层 PR：#72');
     expect(result.reasons.join('\n')).not.toContain('不允许普通集成');
-    expect(result.progress.find((p) => p.name === '人工审查')!.ready).toBe(true);
+    expect(result.progress.find((p) => p.name === 'code review')!.ready).toBe(true);
     await refreshPR(gh, 74);
     expect(api.pr.body).toContain('位置 2/2');
     expect(api.pr.body).toContain('最终目标 dev');
@@ -124,7 +124,7 @@ describe('one PR at a time in a native Stack', () => {
     api.pr.head.sha = 'rebased';
     api.stacks[0].pull_requests[1].head.sha = 'rebased';
     api.runs[0].head_sha = 'rebased';
-    expect((await gate(gh, api.pr)).reasons.join('\n')).toContain('目前已有 0 位');
+    expect((await gate(gh, api.pr)).reasons.join('\n')).toContain('当前提交已获 0 位审查者批准');
     api.reviews[0].commit_id = 'rebased';
     expect(await integrate(gh, 74, 'alice', 'rebased')).toBe(true);
   });

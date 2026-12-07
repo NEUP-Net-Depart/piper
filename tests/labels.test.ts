@@ -49,7 +49,6 @@ describe('repository and workflow labels', () => {
     const state = await prState(gh, api.pr);
     expect(state.metadata.summary).toBe('Preserved summary');
     expect(state.integration).toBe('none');
-    expect(state).not.toHaveProperty('sponsorRequested');
     await synchronize(gh, api);
     expect(api.pr.labels).not.toContainEqual({ name: 'sponsor' });
     expect(api.pr.labels).toContainEqual({ name: 'ready' });

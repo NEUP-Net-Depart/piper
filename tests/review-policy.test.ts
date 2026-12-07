@@ -78,7 +78,7 @@ describe('the appointment repository policy', () => {
     const result = await gate(gh, api.pr, false, files, false);
     expect(result.ready, JSON.stringify(result.reasons)).toBe(ready);
     expect(result.reviewers).toEqual([...requests].sort());
-    if (!ready) expect(result.reasons).toContain('infrastructure：无合格审查者，需要人工处理');
+    if (!ready) expect(result.reasons).toContain('infra：无合格审查者，需要人工处理');
     if (files.includes(infrastructureFile)) expect(result.highRisk).toBe(true);
   });
 
@@ -109,7 +109,7 @@ describe('the appointment repository policy', () => {
     api.reviews = [review(business, 1)];
     expect(await assign(gh, api.pr)).toEqual([]);
     expect((await gate(gh, api.pr, false, api.files, false)).review).toMatchObject({
-      domains: [{ name: 'unknown', approved: [], eligible: false }],
+      domains: [{ label: 'unknown', approved: [], eligible: false }],
     });
   });
 
@@ -121,7 +121,7 @@ describe('the appointment repository policy', () => {
     api.timeline = [requested(business, 2)];
     api.reviews = [review(global, 1)];
     expect(await assign(gh, api.pr)).toEqual([]);
-    expect((await gate(gh, api.pr, false, api.files, false)).reasons).toContain('独立领域批准：1/2');
+    expect((await gate(gh, api.pr, false, api.files, false)).reasons).toContain('部分领域仍需分别批准');
     await expect(command(gh, business, '/reviewers 1')).rejects.toThrow('2–10');
     await command(gh, business, '/reviewers 3');
     api.reviews.push(review(business, 2));
@@ -135,6 +135,31 @@ describe('the appointment repository policy', () => {
 });
 
 describe('review and collaboration authorization', () => {
+  it('uses the same concise approval summary in Progress and /reviewers', async () => {
+    const { gh, api } = await appointmentFixture();
+    api.reviews = [review(business, 1)];
+    api.pr.requested_reviewers = [{ login: global }];
+    await reconcilePR(gh, 1);
+    const summary = '当前提交已获 1 位审查者批准，共需 2 位审查者批准';
+    const coverage = [
+      '- infra：尚无有效批准',
+      `- business：[${business}](https://github.com/${business})`,
+      `- 等待审查：[${global}](https://github.com/${global})。`,
+    ];
+    expect(api.pr.body).toContain(
+      [
+        `- [ ] code review：${summary}`,
+        ...coverage.map((line) => '  ' + line),
+        '  - **审查者**：在 Files changed → Review changes 中提交批准或修改意见。',
+      ].join('\n'),
+    );
+    await command(gh, contributor, '/reviewers');
+    expect(api.comments.at(-1).body).toContain([summary + '。', '', ...coverage].join('\n'));
+    api.pr.draft = true;
+    await expect(command(gh, business, '/reviewers add carol')).rejects.toThrow('Ready for review');
+    expect(api.pr.requested_reviewers).toEqual([{ login: global }]);
+  });
+
   it('accepts a writer’s objection, but counts only current, authorized approvals', async () => {
     const { gh, api } = await appointmentFixture(contributor, [businessFile]);
     api.reviews = [
@@ -154,7 +179,7 @@ describe('review and collaboration authorization', () => {
     api.reviews.push(review(business, 6, 'DISMISSED'));
     result = await gate(gh, api.pr, false, api.files, false);
     expect(result.reviewers).toEqual([]);
-    expect(result.progress.find((p) => p.name === '人工审查')?.detail).toContain('的审查已撤销');
+    expect(result.progress.find((p) => p.name === 'code review')?.detail).toContain('的审查已撤销');
     api.reviews.push(review(global, 7));
     api.permissions.peterptroc = 'read';
     api.accountTypes.rekayoo = 'Bot';
@@ -231,12 +256,14 @@ describe('review and collaboration authorization', () => {
     },
   );
 
-  it('blocks a registered automatic integration after its manager grant is removed', async () => {
+  it.each(['manager grant', 'write access'])('blocks automatic integration after losing %s', async (loss) => {
     const { gh, api } = await appointmentFixture(contributor, [businessFile]);
     await command(gh, business, '/integrate auto');
     api.reviews = [review(global, 1)];
-    api.config = api.config.replace('managers: [PeterPtroc, RekaYOO]', 'managers: [PeterPtroc]');
-    await gh.loadConfig();
+    if (loss === 'manager grant') {
+      api.config = api.config.replace('managers: [PeterPtroc, RekaYOO]', 'managers: [PeterPtroc]');
+      await gh.loadConfig();
+    } else api.permissions.rekayoo = 'read';
     await reconcilePR(gh, 1, true);
     expect(api.pr.body).toContain('请求人已无 Piper 协作管理权限或仓库写权限');
     expect(api.pr.labels.map((l) => l.name)).not.toContain('auto');
@@ -264,7 +291,7 @@ describe('review and collaboration authorization', () => {
     expect(api.calls.findIndex((c) => c.route === request)).toBeLessThan(
       api.calls.findIndex((c) => c.route === remove),
     );
-    expect((await gate(gh, api.pr, false, api.files, false)).reasons).toContain('独立领域批准：0/2');
+    expect((await gate(gh, api.pr, false, api.files, false)).reasons).toContain('部分领域仍需分别批准');
   });
 
   it('keeps the existing Backport title for Piper PRs only, while still applying review and CI', async () => {
@@ -278,7 +305,7 @@ describe('review and collaboration authorization', () => {
     api.pr.user = { login: gh.env.BOT_LOGIN, type: 'Bot' };
     expect(api.pr.head.repo?.full_name).toBe(repo);
     expect((await gate(gh, api.pr)).reasons.join(' ')).not.toContain('标题格式');
-    expect((await gate(gh, api.pr)).reasons.join(' ')).toContain('人工审查者批准');
+    expect((await gate(gh, api.pr)).reasons.join(' ')).toContain('当前提交已获 0 位审查者批准');
     api.reviews = [review(business, 1)];
     expect((await gate(gh, api.pr)).reasons).toEqual(['CI 未成功：test']);
     api.runs[0].conclusion = 'success';

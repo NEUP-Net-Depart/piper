@@ -7,7 +7,7 @@ import { assessReviews, handoffReviewer, inviteReviewers } from './reviews';
 import { assertManualLabel } from './labels';
 import { listReleases, prepareRelease, publishRelease, releaseStatusMessage } from './releases';
 import { prState, type CommandState } from './records';
-import { Denied, safeText, type Identity } from './types';
+import { CODE_REVIEW, Denied, safeText, type Identity } from './types';
 import { profile } from './mentions';
 
 import { commandHelp, knownCommand } from './help';
@@ -213,34 +213,34 @@ export async function executeCommand(
         if (!args) {
           const release = gh.config!.release.enabled && pr.base.ref === gh.config!.release.target;
           const result = await gate(gh, pr, release);
-          const review = result.progress.find((p) => p.name === '人工审查')!;
+          const review = result.progress.find((p) => p.name === CODE_REVIEW)!;
+          const guidance =
+            pr.state !== 'open'
+              ? '此 PR 已结束，无需继续请求审查。'
+              : pr.draft
+                ? '作者准备好后，点击 Ready for review 开始正式审查。'
+                : !review.ready && review.action
+                  ? `${review.owner}：${safeText(review.action)}`
+                  : '';
           await reply(
             [
               `### 当前审查进度`,
               '',
               review.detail + '。',
               '',
-              `已批准当前提交：${result.reviewers.map(profile).join('、') || '暂无'}。`,
               ...(result.review?.domains ?? []).map(
                 (domain) =>
-                  `${domain.name}：${domain.approved.map(profile).join('、') || (domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理')}。`,
+                  `- ${domain.label}：${domain.approved.map(profile).join('、') || (domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理')}`,
               ),
-              `等待审查：${result.review?.pending.map(profile).join('、') || '暂无'}。`,
-              ...(result.review?.advisory.length
-                ? [`参考审查：${result.review.advisory.map(profile).join('、')}（不计入必要批准）。`]
+              ...(result.review?.pending.length
+                ? [`- 等待审查：${result.review.pending.map(profile).join('、')}。`]
                 : []),
+              ...(result.review?.advisory.length
+                ? [`- 参考审查：${result.review.advisory.map(profile).join('、')}（不计入必要批准）。`]
+                : []),
+              ...(guidance ? ['', guidance] : []),
               '',
-              pr.state !== 'open'
-                ? '此 PR 已结束，无需继续请求审查。'
-                : pr.draft
-                  ? '作者准备好后，点击 Ready for review 开始正式审查。'
-                  : review.ready
-                    ? '人工审查已满足。请查看协作状态中的其他检查和下一步操作。'
-                    : review.action
-                      ? `${review.owner}：${safeText(review.action)}`
-                      : '',
-              '',
-              '普通评论不算批准。需要邀请或交接审查者时，发送 `/help reviewers` 查看用法。',
+              '普通评论不算批准。用 `/help reviewers` 查看用法。',
             ].join('\n'),
           );
           return;

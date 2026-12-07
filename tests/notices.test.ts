@@ -25,7 +25,7 @@ const command = (gh: GitHub, api: FakeGitHub, id: number, body: string) => {
   return executeCommand(next, 1, 'alice', parseCommand(body)!, true);
 };
 
-describe('Skara integration notification lifecycle', () => {
+describe('integration notification lifecycle', () => {
   it('first notifies when ready, then updates the same notice across regressions and new commits', async () => {
     const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.reviews = [];
@@ -116,14 +116,6 @@ describe('Skara integration notification lifecycle', () => {
     expect(body).not.toContain('自动 Rebase');
   });
 
-  it('offers ordinary integration to authors without write permission', async () => {
-    const { gh, api } = await fixture();
-    api.permissions.alice = 'read';
-    await notifyPR(gh, 1);
-    expect(readyRows(api)[0].body).toContain('\n/integrate\n');
-    expect(readyRows(api)[0].body).not.toContain('/sponsor');
-  });
-
   it('lets a read-only author integrate only after CI and review, preserving a single congratulations image', async () => {
     const { gh, env, api } = await fixture('reviewers:\n  autoAssign: false');
     api.permissions.alice = 'read';
@@ -159,7 +151,8 @@ describe('Skara integration notification lifecycle', () => {
     await request();
     expect(api.pr.merged).toBe(false);
     api.reviews = [approved];
-    await reconcilePR(cold(gh, api), 1);
+    await reconcilePR(cold(gh, api), 1, true);
+    expect(readyRows(api)[0].body).toContain('\n/integrate\n');
     expect(api.pr.merged).toBe(false);
     await request();
     expect(api.pr.merged).toBe(true);
@@ -170,12 +163,6 @@ describe('Skara integration notification lifecycle', () => {
     expect(visible).not.toContain('![庆祝合并]');
     expect(visible).not.toContain('🎉');
     expect(visible).toContain('/commit/merge123');
-    expect(visible).not.toContain('/sponsor');
-    expect(
-      (await gh.records(1))
-        .filter((r) => r.key.startsWith('command-state:'))
-        .some((r) => (r.value as { change: { kind: string } }).change.kind === 'sponsor-request'),
-    ).toBe(false);
   });
 
   it('rejects automatic integration by a read-only author without saving an intent', async () => {

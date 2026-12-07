@@ -21,7 +21,7 @@ describe('on-demand release policy', () => {
     const { gh, api } = await releaseFixture();
     api.reviews = [];
     expect(await integrate(gh, 1, 'alice', api.pr.head.sha)).toBe(false);
-    expect(gh.commandResult).toContain('人工审查者');
+    expect(gh.commandResult).toContain('当前提交已获 0 位审查者批准');
     await prepare(gh);
     expect(await integrate(gh, 1, 'carol', api.pr.head.sha)).toBe(false);
     expect(gh.commandResult).toContain('发布目标分支必须使用发布流程');

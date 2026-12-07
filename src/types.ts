@@ -97,6 +97,7 @@ export interface Review {
   commit_id: string | null;
   submitted_at: string;
 }
+export const CODE_REVIEW = 'code review';
 export interface Progress {
   name: string;
   ready: boolean;
@@ -113,7 +114,7 @@ export interface Gate {
   progress: Progress[];
   autoRequestValid?: boolean;
   review?: {
-    domains: { name: string; approved: string[]; eligible: boolean }[];
+    domains: { label: string; approved: string[]; eligible: boolean }[];
     pending: string[];
     advisory: string[];
   };

@@ -1,5 +1,5 @@
 import type { GitHub } from './github';
-import { Denied, type Gate, type PR } from './types';
+import { CODE_REVIEW, Denied, type Gate, type PR } from './types';
 
 export const RELEASE_LABEL = 'auto-release';
 export const RELEASE_RECORD = 'release:v2';
@@ -167,7 +167,7 @@ export async function releaseGate(gh: GitHub, pr: PR, waitForDeadline = true): P
     reviewers: [],
     highRisk: false,
     progress: [
-      { name: '人工审查', ready: !!plan, detail: plan ? '无需审批' : '缺少发布回执' },
+      { name: CODE_REVIEW, ready: !!plan, detail: plan ? '无需审批' : '缺少发布回执' },
       {
         name: '自动发布',
         ready: !reasons.length,

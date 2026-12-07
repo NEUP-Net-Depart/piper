@@ -74,18 +74,16 @@ async function checkProgress(gh: GitHub, sha: string, required: string[], observ
         : failed
           ? '检查未通过'
           : pending
-            ? '检查正在排队或运行'
-            : '当前提交检查通过',
+            ? '排队或运行中'
+            : '通过',
       owner: missing ? (awaitingStartup ? '等待' : '维护者') : failed ? '作者' : '等待',
       action: missing
         ? awaitingStartup
           ? undefined
-          : `在 Checks 中确认 ${name} 已启动；没有运行记录时检查工作流配置和运行权限。`
+          : '在 Checks 中确认运行记录。若未运行，检查工作流配置和权限。'
         : failed
-          ? `打开 Checks 中的 ${name} 查看日志，修复后推送到当前分支；同一 PR 会自动更新。`
-          : pending
-            ? `等待 ${name} 运行结束。`
-            : undefined,
+          ? '打开 Checks 查看日志，修复后推送到当前分支。'
+          : undefined,
     });
   }
   return { reasons, progress, missing: anyMissing };
@@ -125,7 +123,7 @@ export async function gate(
   progress.push({
     name: '标题规范',
     ready: !invalidTitle,
-    detail: invalidTitle ?? '标题符合规范',
+    detail: invalidTitle ?? '通过',
     owner: '作者',
   });
   if (pr.mergeable !== true) reasons.push(pr.mergeable === null ? 'GitHub 尚未完成冲突检查' : '存在合并冲突');
@@ -134,7 +132,7 @@ export async function gate(
   const github: Progress = {
     name: 'GitHub 合并条件',
     ready: pr.mergeable === true && branchAllowed,
-    detail: 'GitHub 允许继续核验 CI 和审查',
+    detail: '可继续核验',
   };
   progress.push(github);
   let stack: Awaited<ReturnType<typeof stackFor>> | undefined;
@@ -227,11 +225,11 @@ export async function gate(
     github.owner = '作者';
     github.action = '将目标分支的最新代码同步到当前分支并推送，等待新提交的检查和审查。';
   } else if (pr.mergeable === null) {
-    github.detail = '等待 GitHub 完成冲突检查后重新核对分支规则';
+    github.detail = '等待 GitHub 检查冲突';
     github.owner = '等待';
   } else if (!branchAllowed) {
     if (pr.mergeable_state === 'blocked' && (ci.reasons.length || !review.progress.ready))
-      github.detail = '已知检查或审查尚未完成，完成后重新核对 GitHub 分支规则';
+      github.detail = '等待 CI 或审查完成';
     else {
       github.detail = `等待满足 GitHub 要求（${pr.mergeable_state}）`;
       github.owner = '维护者';

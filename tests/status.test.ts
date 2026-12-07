@@ -49,12 +49,13 @@ describe('maintained PR description with a recovery comment', () => {
     api.reviews = [];
     await reconcilePR(gh, 1);
     const id = status(api).id;
-    expect(api.pr.body).toContain('检查正在排队或运行');
-    expect(api.pr.body).toContain('当前没有待处理的审查请求');
+    expect(api.pr.body).toContain('排队或运行中');
+    expect(api.pr.body).toContain('/reviewers add 用户名');
+    expect(api.pr.body).not.toContain('`/integrate`');
     api.runs[0].status = 'completed';
     api.runs[0].conclusion = 'failure';
     await reconcilePR(cold(gh, api, 'failure'), 1);
-    expect(api.pr.body).toContain('查看日志');
+    expect(api.pr.body).toContain('**作者**：打开 Checks 查看日志');
     api.runs[0].conclusion = 'success';
     api.reviews = [
       {
@@ -68,6 +69,7 @@ describe('maintained PR description with a recovery comment', () => {
     await reconcilePR(cold(gh, api, 'ready'), 1);
     expect(api.pr.body).toContain('检查已满足');
     expect(api.pr.body).toContain('最终提交信息');
+    expect(api.pr.body).not.toContain('/reviewers add 用户名');
     const writes = api.writes().length;
     await reconcilePR(cold(gh, api, 'unchanged'), 1);
     expect(api.writes()).toHaveLength(writes);

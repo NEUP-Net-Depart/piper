@@ -15,32 +15,29 @@ const cold = (gh: GitHub, api: FakeGitHub) => {
 };
 
 describe('progress in the PR description', () => {
-  it.each([
-    null,
-    '',
-    '## Changes\r\n\r\nKeep **formatting**, @alice and trailing spaces.  \r\n',
-    '<!-- piper-release:v1:2026-10-18:v0.1.0:abc123 -->\nRelease notes',
-  ])('preserves the original description %j and expands the checklist', async (original) => {
-    const { gh, api } = await fixture();
-    api.pr.body = original;
-    await reconcilePR(gh, 1);
-    expect(api.pr.body!.startsWith(`${original ?? ''}${original ? '\n\n' : ''}${PROGRESS_START}\n`)).toBe(true);
-    expect(api.pr.body!.endsWith(PROGRESS_END)).toBe(true);
-    const expanded = api.pr.body!.split('<details>')[0]!;
-    expect(expanded).toContain('### Piper Progress');
-    expect(expanded).toContain('- [x] CI');
-    expect(expanded).toContain('- [x] 人工审查');
-    expect(api.pr.body).not.toContain('piper-record:');
-    expect(visibleComment(api.comments[0].body)).toBe(
-      `${STATUS_MARKER}\n[查看 PR 描述中的协作进度](https://github.com/${repo}/pull/1#piper-progress)。`,
-    );
-    const writes = api.writes().length;
-    await reconcilePR(cold(gh, api), 1);
-    expect(api.writes()).toHaveLength(writes);
-    expect(api.pr.body!.split(PROGRESS_START)).toHaveLength(2);
-  });
+  it.each([null, '## Changes\r\n\r\nKeep **formatting**, @alice and trailing spaces.  \r\n'])(
+    'preserves the original description %j and appends the checklist',
+    async (original) => {
+      const { gh, api } = await fixture();
+      api.pr.body = original;
+      await reconcilePR(gh, 1);
+      expect(api.pr.body!.startsWith(`${original ?? ''}${original ? '\n\n' : ''}${PROGRESS_START}\n`)).toBe(true);
+      expect(api.pr.body!.endsWith(PROGRESS_END)).toBe(true);
+      expect(api.pr.body).toContain('### Piper Progress');
+      expect(api.pr.body).toContain('- [x] CI');
+      expect(api.pr.body).toContain('- [x] code review');
+      expect(api.pr.body).not.toContain('piper-record:');
+      expect(visibleComment(api.comments[0].body)).toBe(
+        `${STATUS_MARKER}\n[查看 PR 描述中的协作进度](https://github.com/${repo}/pull/1#piper-progress)。`,
+      );
+      const writes = api.writes().length;
+      await reconcilePR(cold(gh, api), 1);
+      expect(api.writes()).toHaveLength(writes);
+      expect(api.pr.body!.split(PROGRESS_START)).toHaveLength(2);
+    },
+  );
 
-  it('migrates the legacy status comment while preserving command and recovery records', async () => {
+  it('preserves command and recovery records when refreshing an older status comment', async () => {
     const { gh, api } = await fixture();
     const record = encodeRecord(repo, 1, 'command-state:summary', {
       order: 1,

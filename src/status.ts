@@ -3,7 +3,7 @@ import type { GitHub } from './github';
 import { commitMessage, integratedMessage } from './commits';
 import { STATUS_MARKER } from './records';
 import { mergeFeedback } from './merging';
-import { Denied, Retryable, safeText, sha256, type Gate, type PR, type PRState } from './types';
+import { CODE_REVIEW, Denied, Retryable, safeText, sha256, type Gate, type PR, type PRState } from './types';
 import { profile, userReference } from './mentions';
 
 const plain = (value: string) =>
@@ -136,26 +136,8 @@ async function statusBody(gh: GitHub, pr: PR, state: PRState, result?: Gate) {
     lines.push('**已关闭，未合并**', '', '重新打开 PR 后会检查最新提交的 CI 和审查结果。');
   } else if (result) {
     const policyAuto = cfg.merge.auto && !result.highRisk && (await gh.canManage(pr.user.login));
-    const pending = result.progress.filter((p) => !p.ready);
-    const needsAction = pending.some((p) => p.owner === '作者' || p.owner === '维护者');
-    const mergeStatus = state.merge?.result?.status;
-    lines.push(
-      state.merge
-        ? mergeStatus === 'failed'
-          ? '**合并失败。**'
-          : mergeStatus === 'unknown'
-            ? '**合并结果暂时无法确认。**'
-            : mergeStatus === 'enqueued'
-              ? '**等待 GitHub Merge Queue。**'
-              : '**正在核实异步合并结果。**'
-        : result.ready
-          ? '**检查已满足，等待合并。**'
-          : needsAction
-            ? '**需要处理以下事项。**'
-            : '**等待检查或审查，作者暂时无需操作。**',
-      '',
-    );
     if (state.merge) lines.push(mergeFeedback(state.merge), '');
+    else if (result.ready) lines.push('**检查已满足，等待合并。**', '');
     if (result.ready && !state.merge) {
       const automatic =
         result.autoRequestValid !== false &&
@@ -192,10 +174,10 @@ async function statusBody(gh: GitHub, pr: PR, state: PRState, result?: Gate) {
     const people = (logins: string[]) => logins.map(profile).join('、');
     for (const item of result.progress) {
       lines.push(`- [${item.ready ? 'x' : ' '}] ${plain(item.name)}：${plain(item.detail)}`);
-      if (item.name === '人工审查' && result.review) {
+      if (item.name === CODE_REVIEW && result.review) {
         for (const domain of result.review.domains)
           lines.push(
-            `  - ${plain(domain.name)}：${people(domain.approved) || (domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理')}`,
+            `  - ${plain(domain.label)}：${people(domain.approved) || (domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理')}`,
           );
         if (!item.ready && result.review.pending.length) lines.push(`  - 等待审查：${people(result.review.pending)}。`);
         if (result.review.advisory.length)

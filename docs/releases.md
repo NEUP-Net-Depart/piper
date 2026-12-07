@@ -1,15 +1,6 @@
 # 按需生产发布
 
-Piper 管理发布 PR；业务仓库 Actions 执行生产发布和 Tag。没有新增 Release Bot、数据库或两小时常驻工作流。现有仓库级 Durable Object 串行处理写入，现有 Queue 重试，Bot 评论保存发布策略和截止时间，现有 DO storage 记录已处理的 workflow run ID（包括没有待发布提交的请求）。
-
-## 调查结果（2026-11-16）
-
-- `NEUP-Net-Depart/Pioneer-appointment-system` 默认分支是 `dev`；仓库允许 Merge Commit，`main` 的规则只允许 Merge Commit。当前没有 Git Tag，使用下文备用命名。
-- `protect_dev` Ruleset `24945363` 要求一人批准；`protect_main` Ruleset `24865453` 也要求一人批准。两者现有 bypass 仅组织管理员。经典 branch protection API 返回 404，是因为仓库使用 Rulesets，并非没有保护。
-- dev push 的 `check.yml` Job 为 `checks`、`browser`、`test`、`migrate-preview`、`release`。最后一个 Job 包含 Preview Pages 部署和 HTTP Smoke。正式 dev → main PR 的测试被刻意跳过，main push 复用 dev 验证。
-- 已读取 GitHub Actions Check Run，确认可信 App ID 为 `15368`。业务 production Environment 当前只有 branch policy，没有人工审批规则。Piper 自身 main Ruleset 保持禁止删除/force push，不需要为本次功能调整。
-- Piper `.piper.yml` 的普通 PR 策略要求当前提交人工批准、可信检查来源、模块规则和权限；普通合并使用 Squash，发布原本使用 Merge Commit。本次保持这些普通 PR 规则及合并方式。
-- 业务仓库原先 `release.enabled: false`；本次配置改为新策略。仓库线上 Rulesets、App 安装/密钥、Environment 设置均未被本次本地改动修改。
+Piper 管理发布 PR，业务仓库 Actions 执行生产部署和 Tag。Bot 回执保存发布策略和截止时间，Durable Object 记录已处理的 workflow run ID。
 
 ## 入口和日常操作
 
@@ -42,7 +33,7 @@ GitHub 的 merge 接口仅支持 HEAD 的条件写入，PR 关闭/标签变化�
 
 普通 PR 与 Release 的区别由 Piper 内部策略管理：普通集成仍要求现有人工批准、CI、权限和目标分支规则，并在异步合并请求中显式设置 `bypass_rules: false`；Release 只有在维护者授权、同仓库 dev → main、有效签名回执、截止时间、最新 dev CI/Preview 及取消状态全部满足后，才调用 Merge Commit 接口。普通 `/integrate` 不能把发布 PR 合入 main。
 
-不要把 main 的全局批准数降为零。dev 的保护设置及切换步骤见[审查策略切换](review-policy-cutover.md)。main 沿用以下两层保护，需核对生效的规则是否同时满足。
+不要把 main 的全局批准数降为零。dev 的分支保护见 [README](../README.md#机器人部署)。main 沿用以下两层保护，需核对生效的规则是否同时满足。
 
 - **main 基础规则**：保持禁止删除、禁止 force push、必须 PR、仅 Merge Commit，以及已有的 CI/对话解决等要求；该层的 PR rule 批准数可为 0，但不给 Piper 添加 bypass。
 - **main 人工审查规则**：只匹配 `refs/heads/main`，要求 1 人批准；将现有 Piper App 加入 **For pull requests only** bypass。普通用户和其他 App 仍受一人批准约束；Piper 对普通 PR 保持原审查门槛和禁止 bypass 的请求参数。保留原本组织管理员的例外政策。其他安全规则不要放入 Piper 可绕过的这层。

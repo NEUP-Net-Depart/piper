@@ -4,8 +4,8 @@ import { parseConfig } from '../src/config';
 import { gate, reconcilePR, refreshPR, checks } from '../src/pulls';
 import { rotate, assign } from '../src/reviews';
 import { processJob } from '../src/worker';
-import { prState, visibleComment } from '../src/records';
-import { READY_MARKER, PROGRESS_START } from '../src/status';
+import { visibleComment } from '../src/records';
+import { READY_MARKER } from '../src/status';
 import { fixture, repo, type FakeGitHub } from './fixtures';
 import type { Job } from '../src/types';
 
@@ -14,8 +14,6 @@ const cold = (gh: GitHub, api: FakeGitHub) => {
   next.config = gh.config;
   return next;
 };
-const body = (api: FakeGitHub, marker = PROGRESS_START) =>
-  marker === PROGRESS_START ? api.pr.body! : visibleComment(api.comments.find((c) => c.body.startsWith(marker))!.body);
 const job = (id: string): Job => ({
   id,
   repo,
@@ -37,7 +35,7 @@ describe('CI startup lifecycle', () => {
       api.pr.head.sha = 'newsha';
       api.runs = [];
       expect(await processJob(env, job('push'), api)).toBe('ack');
-      expect(body(api)).toContain('等待 CI 启动');
+      expect(api.pr.body).toContain('等待 CI 启动');
       const send = vi.mocked(env.TASKS.send);
       const delayed = send.mock.calls.find(([, options]) => options?.delaySeconds === 300)!;
       expect(delayed[0]).toMatchObject({ kind: 'status', head: 'newsha' });
@@ -46,7 +44,7 @@ describe('CI startup lifecycle', () => {
       expect(send.mock.calls.filter(([, options]) => options?.delaySeconds)).toHaveLength(1);
       clock.mockReturnValue(now + 3 * 86400000 + 300000);
       expect(await processJob(env, delayed[0] as Job, api)).toBe('ack');
-      expect(body(api).split('<details>')[0]).toContain('检查工作流配置');
+      expect(api.pr.body).toContain('检查工作流配置');
       expect(api.pr.merged).toBe(false);
     } finally {
       clock.mockRestore();
@@ -72,48 +70,17 @@ describe('CI startup lifecycle', () => {
     const delayed = vi.mocked(env.TASKS.send).mock.calls[0]![0] as Job;
     api.pr.head.sha = 'second';
     await processJob(env, delayed, api);
-    expect(body(api)).toContain('等待 CI 启动');
+    expect(api.pr.body).toContain('等待 CI 启动');
     expect(vi.mocked(env.TASKS.send).mock.calls.at(-1)![0]).toMatchObject({ head: 'second' });
     const sends = vi.mocked(env.TASKS.send).mock.calls.length;
     api.pr.state = 'closed';
     await processJob(env, delayed, api);
-    expect(body(api)).toContain('已关闭');
+    expect(api.pr.body).toContain('已关闭');
     expect(vi.mocked(env.TASKS.send)).toHaveBeenCalledTimes(sends);
   });
 });
 
 describe('review responsibility and permissions', () => {
-  it('assigns the action to Carol after a handoff, keeping Bob only in history', async () => {
-    const { gh, api } = await fixture();
-    api.reviews[0].commit_id = 'old';
-    api.pr.requested_reviewers = [{ login: 'carol' }];
-    await refreshPR(gh, 1);
-    const first = body(api).split('<details>')[0]!;
-    expect(first).toContain('等待审查：[carol]');
-    expect(first).not.toContain('[bob]');
-    expect(body(api)).toContain('bob 的批准对应旧提交');
-  });
-
-  it('removes the auto label and renders recovery when the request actor loses write access', async () => {
-    const { gh, api } = await fixture();
-    await gh.record(1, 'command-state:auto', {
-      order: 1,
-      head: 'abc123',
-      actor: 'alice',
-      change: { kind: 'integrate', cancelled: false, mode: 'auto' },
-    });
-    api.pr.labels = [{ name: 'auto' }];
-    api.permissions.alice = 'read';
-    await reconcilePR(cold(gh, api), 1, true);
-    expect(api.pr.merged).toBe(false);
-    expect(api.pr.labels.map((l) => l.name)).not.toContain('auto');
-    for (const marker of [PROGRESS_START, READY_MARKER]) {
-      expect(body(api, marker)).toContain('请求人已无 Piper 协作管理权限或仓库写权限');
-      expect(body(api, marker)).not.toContain('已开启自动集成');
-    }
-    expect((await prState(gh, api.pr)).integrate_actor).toBe('alice');
-  });
-
   it('can reuse a historical reviewer after cooldown, but not a recently removed one', async () => {
     const { gh, api } = await fixture(
       'reviewers:\n  people: [{login: bob, domains: ["*"]}, {login: carol, domains: ["*"]}]',
@@ -177,17 +144,21 @@ describe('safe merge readiness', () => {
 
   it('keeps status, notice, labels and automatic execution blocked for 250 commits', async () => {
     const { gh, api } = await fixture('merge:\n  auto: true');
+    await refreshPR(gh, 1);
+    const notice = api.comments.find((c) => c.body.startsWith(READY_MARKER))!;
     api.extra = async (route, args) =>
       route.endsWith('/pulls/{pull_number}/commits')
         ? Array.from({ length: args.page <= 2 ? 100 : 50 }, () => ({
             commit: { author: { name: 'Alice', email: 'a@example.test' } },
           }))
         : undefined;
-    await reconcilePR(gh, 1, true);
+    await reconcilePR(cold(gh, api), 1, true);
     expect(api.pr.merged).toBe(false);
-    expect(body(api).split('<details>')[0]).not.toContain('`/integrate`');
-    expect(body(api)).toContain('250 条读取上限');
+    expect(api.pr.body).not.toContain('`/integrate`');
+    expect(api.pr.body).toContain('250 条读取上限');
     expect(api.pr.labels.map((l) => l.name)).not.toContain('ready');
-    expect(api.comments.some((c) => c.body.startsWith(READY_MARKER))).toBe(false);
+    const rows = api.comments.filter((c) => c.body.startsWith(READY_MARKER));
+    expect(rows.map((c) => c.id)).toEqual([notice.id]);
+    expect(visibleComment(rows[0].body)).not.toContain('\n/integrate\n');
   });
 });

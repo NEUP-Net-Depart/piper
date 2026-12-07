@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { allowed, matches, parseConfig } from '../src/config';
 import { parseCommand, executeCommand } from '../src/commands';
+import { commandHelp } from '../src/help';
 import { applyBackport } from '../src/backport';
 import { checks, commitMessage, gate, integrate, reconcilePR, tagPR } from '../src/pulls';
 import { localTime, releaseTitle } from '../src/releases';
@@ -57,16 +58,20 @@ describe('configuration and commands', () => {
       await expect(executeCommand(gh, 1, 'mallory', { name, args: args[name] ?? '' }, true)).rejects.toThrow(/权限/);
     },
   );
-  it.each(['alice', 'mallory'])('does not accept the removed sponsor command from %s', async (actor) => {
-    const { gh, api } = await fixture();
-    await expect(executeCommand(gh, 1, actor, { name: 'sponsor', args: '' }, true)).rejects.toThrow('未知命令');
-    expect(api.writes()).toHaveLength(0);
-  });
   it('does not let an unrelated user request or directly perform integration', async () => {
     const { gh, api } = await fixture();
     await expect(executeCommand(gh, 1, 'mallory', { name: 'integrate', args: '' }, true)).rejects.toThrow(/权限/);
     await expect(integrate(gh, 1, 'mallory', api.pr.head.sha)).rejects.toThrow(/权限/);
     expect(api.writes()).toHaveLength(0);
+  });
+  it('offers help on Issues without fetching a PR or enabling integration', async () => {
+    const { gh, api } = await fixture();
+    await executeCommand(gh, 1, 'alice', parseCommand('/help integrate')!, false);
+    expect(api.comments.at(-1).body).toContain('不会排队');
+    expect(api.calls.some((c) => c.route.includes('/pulls/'))).toBe(false);
+    expect((await prState(gh, api.pr)).integration).toBe('none');
+    expect(commandHelp('all')).toContain('/backport');
+    expect(() => commandHelp('missing')).toThrow('/help all');
   });
   it('refuses injected attribution through summary', async () => {
     const { gh } = await fixture();
@@ -96,6 +101,7 @@ describe('merge gates and attribution', () => {
     { mergeable: null },
     { mergeable: false },
     { mergeable_state: 'blocked' },
+    { mergeable_state: 'behind' },
     { state: 'closed' },
   ])('blocks unsafe PR state %j', async (change) => {
     const { gh, api } = await fixture();

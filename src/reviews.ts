@@ -4,7 +4,7 @@ import type { GitHub } from './github';
 import { addressUser } from './mentions';
 import { changedPaths, filesFor, getPR, timelineFor, type ChangedFile } from './pr-data';
 import { prState } from './records';
-import { Denied, Retryable, epoch, sha256, type Gate, type PR, type Progress, type Review } from './types';
+import { CODE_REVIEW, Denied, Retryable, epoch, sha256, type Gate, type PR, type Progress, type Review } from './types';
 
 const lower = (login: string) => login.toLowerCase();
 const reviewOpen = (pr: PR) => pr.state === 'open' && !pr.draft && !pr.merged;
@@ -121,18 +121,24 @@ export async function assessReviews(gh: GitHub, pr: PR, files: ChangedFile[], re
 type ReviewAssessment = Awaited<ReturnType<typeof assessReviews>>;
 
 export function reviewProgress(pr: PR, review: ReviewAssessment) {
-  const { people, reviewers, minimum, separate, maximum, coverage, outdated, dismissed } = review;
+  const { people, reviewers, minimum, separate, maximum, outdated, dismissed } = review;
+  const hasInfra = review.domains.includes('infra');
+  const coverage = review.coverage.map(({ name, approved, eligible }) => ({
+    label: name === 'infrastructure' && !hasInfra ? 'infra' : name,
+    approved,
+    eligible,
+  }));
   const requestedChanges = [...review.changes].map((login) => review.latest.get(login)!.user!.login);
   const needed = Math.max(minimum, maximum);
+  const approvalSummary = `当前提交已获 ${reviewers.length} 位审查者批准，共需 ${needed} 位审查者批准`;
+  const needsIndependentApproval = maximum > 1 && separate < maximum;
+  const independentApprovalMessage = '部分领域仍需分别批准';
   const reasons = requestedChanges.map((login) => `${login} 要求修改`);
-  if (reviewers.length < needed)
-    reasons.push(
-      `当前提交需要至少 ${needed} 位有仓库写权限且具备对应领域资格的人工审查者批准，目前已有 ${reviewers.length} 位。PR 作者和 Bot 不计入批准人数。`,
-    );
-  if (maximum > 1 && separate < maximum) reasons.push(`独立领域批准：${separate}/${maximum}`);
+  if (reviewers.length < needed) reasons.push(approvalSummary);
+  if (needsIndependentApproval) reasons.push(independentApprovalMessage);
   const missing = coverage.filter((d) => !d.approved.length);
   for (const domain of missing)
-    reasons.push(`${domain.name}：${domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理'}`);
+    reasons.push(`${domain.label}：${domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理'}`);
   const noQualified = missing.some((d) => !d.eligible) || people.size < minimum;
   const insufficient = people.size < minimum && !missing.some((d) => !d.eligible);
   const insufficientMessage = '合格审查者人数不足，需要人工处理';
@@ -143,11 +149,11 @@ export function reviewProgress(pr: PR, review: ReviewAssessment) {
     .sort();
   const ready = !reasons.length;
   const progress: Progress = {
-    name: '人工审查',
+    name: CODE_REVIEW,
     ready,
     detail: [
-      `当前提交已获 ${reviewers.length}/${needed} 位审查者批准`,
-      maximum > 1 && `独立领域批准 ${separate}/${maximum}`,
+      approvalSummary,
+      needsIndependentApproval && reviewers.length >= needed && !missing.length && independentApprovalMessage,
       requestedChanges.length && `${requestedChanges.join('、')} 要求修改`,
       outdated.length && `${outdated.join('、')} 的批准对应旧提交`,
       dismissed.length && `${dismissed.join('、')} 的审查已撤销`,
@@ -159,14 +165,14 @@ export function reviewProgress(pr: PR, review: ReviewAssessment) {
     action: ready
       ? undefined
       : requestedChanges.length
-        ? '按 Files changed 中的审查意见修改并推送，再请审查者重新审查；普通回复不会解除“要求修改”。'
+        ? '按 Files changed 中的审查意见修改并推送，再请审查者重新审查。普通回复不会解除“要求修改”。'
         : pr.draft
           ? undefined
           : noQualified
             ? '核对 .piper.yml 的审查授权和仓库写权限。'
             : pending.length
               ? '在 Files changed → Review changes 中提交批准或修改意见。'
-              : '当前没有待处理的审查请求。用 /reviewers add 用户名 邀请审查者，或在 GitHub 的 Reviewers 中选择。',
+              : '用 /reviewers add 用户名 或 GitHub 的 Reviewers 邀请审查者。',
   };
   const detail: Gate['review'] = {
     domains: coverage,

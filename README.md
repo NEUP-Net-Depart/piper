@@ -39,7 +39,7 @@ npx wrangler login
 
 也可运行 `npm run manifest -- https://你的域名` 生成相同配置的 Manifest，按照 [GitHub Manifest 注册流程](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)注册。该脚本只输出 JSON，不会自动创建 App。
 
-目标仓库应启用 Squash。需要 Piper 发布时也启用 Merge Commit。配置必需 CI、人工审查、推送新提交后旧批准失效及分支删除保护。预约系统 `dev` 的正常更新入口只允许现有 Piper App，普通集成使用 `bypass_rules: false`。在独立的 `main` 人工审查 Ruleset 中保留发布所需的 Piper App 豁免。保留发布源分支和目标分支，避免合并后自动删除长期分支。设置与验证步骤见 [审查策略切换](docs/review-policy-cutover.md) 和 [Release 操作说明](docs/releases.md)。
+目标仓库应启用 Squash。配置必需 CI、人工审查、推送新提交后旧批准失效及分支删除保护。要让预约系统 `dev` 只经 Piper 合并，在经典分支保护中仅允许现有 Piper App 更新，并保留原生 PR、一票批准和 GitHub Actions 的 `test` 检查。使用 App 身份验证 `bypass_rules: false` 的 Squash 合并。需要发布时也启用 Merge Commit，并保留发布源分支和目标分支。发布目标的保护配置见 [Release 操作说明](docs/releases.md)。
 
 ### 3. 创建 Cloudflare 队列
 
@@ -284,7 +284,7 @@ Backport 只用于已合并 PR。Piper 创建的 Backport PR 沿用生成的 `Ba
 
 维护者在默认分支 Actions → **Request production release** 发起，或使用 `/release prepare`。Piper 创建或更新正式 `dev → main` PR，两小时后复核发布请求人的权限和部署检查，满足条件后自动合并。关闭 PR 或移除 `auto-release` 可取消，`/release publish` 可提前合并。
 
-操作、权限和 Tag 规则见 [Release 操作说明](docs/releases.md)，预约系统完整配置见 [examples/appointment.piper.yml](examples/appointment.piper.yml)，切换步骤见 [审查策略切换](docs/review-policy-cutover.md)。旧 `weekday`、`hour`、`version`、`initialVersion`、`timezone`、`minApprovals` 字段仅兼容解析，可删除；旧 v1 发布 PR 需维护者重新触发登记。
+操作、权限和 Tag 规则见 [Release 操作说明](docs/releases.md)，预约系统完整配置见 [examples/appointment.piper.yml](examples/appointment.piper.yml)。旧 `weekday`、`hour`、`version`、`initialVersion`、`timezone`、`minApprovals` 字段仅兼容解析，可删除；旧 v1 发布 PR 需维护者重新触发登记。
 
 ### 组织默认值与本地运行
 

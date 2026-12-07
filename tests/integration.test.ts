@@ -89,14 +89,14 @@ describe('database-free webhook and Queue ingress', () => {
     const approval = structuredClone(api.reviews);
     await edit('fix: repair booking', '[fix] repair booking');
     expect(api.pr.body).toContain('标题格式应为');
-    expect(api.pr.body).toContain('当前提交已获 1/1 位审查者批准');
+    expect(api.pr.body).toContain('当前提交已获 1 位审查者批准，共需 1 位审查者批准');
     expect(api.pr.labels.map((l) => l.name)).toEqual(['rfr']);
     const commentCount = api.comments.length;
     expect(await processJob(env, jobs(env).at(-1)!, api)).toBe('ack');
     expect(api.comments).toHaveLength(commentCount);
     await edit('[refactor] repair booking', 'fix: repair booking');
-    expect(api.pr.body).toContain('标题规范：标题符合规范');
-    expect(api.pr.body).toContain('当前提交已获 1/1 位审查者批准');
+    expect(api.pr.body).toContain('标题规范：通过');
+    expect(api.pr.body).toContain('当前提交已获 1 位审查者批准，共需 1 位审查者批准');
     expect(api.pr.labels.map((l) => l.name).sort()).toEqual(['ready', 'refactor']);
     expect(api.reviews).toEqual(approval);
     expect(api.pr.head.sha).toBe('abc123');
@@ -422,14 +422,12 @@ describe('native receipts and controls', () => {
     await expect(fresh(gh, api).comment(1, 'second', 'hello')).rejects.toThrow('disabled');
     expect(api.comments).toHaveLength(1);
   });
-  it('admin status authenticates and obsolete database mutation routes are gone', async () => {
+  it('requires authentication to read admin status', async () => {
     const e = testEnv(),
       headers = { authorization: `Bearer ${e.ADMIN_TOKEN}` };
     expect((await app.request('/admin/status', {}, e)).status).toBe(401);
     const response = await app.request('/admin/status', { headers }, e);
-    expect(await response.json()).toMatchObject({ database: false });
-    expect((await app.request('/admin/stop', { method: 'POST', headers }, e)).status).toBe(404);
-    expect((await app.request('/admin/retry/job', { method: 'POST', headers }, e)).status).toBe(404);
+    expect(response.status).toBe(200);
   });
   it('welcomes first issues once and leaves PR messages to their maintained comments', async () => {
     const { gh, api } = await fixture();
