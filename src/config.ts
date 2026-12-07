@@ -20,6 +20,10 @@ export const branch = z
       x.split('/').every((p) => !p.startsWith('.')),
   );
 const pattern = z.string().min(1).max(200);
+const identifier = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
+const titleTypes = ['feat', 'fix', 'refactor', 'perf', 'ci', 'docs', 'test', 'chore', 'sync'];
+export const phaseLabels = ['rfr', 'ready', 'integrated'];
+export const workflowLabels = [...phaseLabels, 'auto'];
 const welcomeDefaults = {
   issue: '感谢反馈。请按 Issue 模板补充问题信息。',
   pr: '',
@@ -57,18 +61,18 @@ export const configSchema = z
       })
       .strict()
       .default(welcomeDefaults),
+    title: z
+      .object({ types: z.array(identifier).min(1).max(30).default(titleTypes) })
+      .strict()
+      .default({ types: titleTypes }),
     labels: z
       .array(
         z
           .object({
             name: z.string().min(1).max(50),
-            titlePrefixes: z.array(pattern).default([]),
-            branches: z.array(pattern).default([]),
+            titleTypes: z.array(identifier).max(30).default([]),
             files: z.array(pattern).default([]),
-            reviewers: z.array(login).max(30).default([]),
-            reviewerCount: z.number().int().min(0).max(10).optional(),
-            minApprovals: z.number().int().min(1).max(10).optional(),
-            highRisk: z.boolean().default(false),
+            allFiles: z.array(pattern).default([]),
           })
           .strict(),
       )
@@ -76,13 +80,35 @@ export const configSchema = z
       .default([]),
     reviewers: z
       .object({
-        pool: z.array(login).max(30).default([]),
-        count: z.number().int().min(0).max(10).default(1),
+        people: z
+          .array(
+            z
+              .object({
+                login,
+                domains: z
+                  .array(z.union([identifier, z.literal('*')]))
+                  .min(1)
+                  .max(20),
+              })
+              .strict(),
+          )
+          .max(30)
+          .default([]),
+        // First matching domain wins for each path. The default domain is reserved for global reviewers.
+        domains: z
+          .array(z.object({ name: identifier, files: z.array(pattern).min(1) }).strict())
+          .max(20)
+          .default([]),
+        autoAssign: z.boolean().default(true),
         remindHours: z.number().min(1).max(168).default(24),
         rotateHours: z.number().min(2).max(336).default(48),
       })
       .strict()
-      .default({ pool: [], count: 1, remindHours: 24, rotateHours: 48 }),
+      .default({ people: [], domains: [], autoAssign: true, remindHours: 24, rotateHours: 48 }),
+    collaboration: z
+      .object({ managers: z.array(login).max(30).default([]) })
+      .strict()
+      .default({ managers: [] }),
     merge: z
       .object({
         requiredChecks: z.array(z.string().min(1).max(100)).min(1).max(30).default(['verify']),
@@ -169,11 +195,31 @@ export const configSchema = z
   .superRefine((c, ctx) => {
     if (c.reviewers.rotateHours <= c.reviewers.remindHours)
       ctx.addIssue({ code: 'custom', message: 'rotateHours must exceed remindHours' });
-    if (new Set(c.reviewers.pool.map((x) => x.toLowerCase())).size !== c.reviewers.pool.length)
+    if (new Set(c.title.types).size !== c.title.types.length)
+      ctx.addIssue({ code: 'custom', message: 'Duplicate title types' });
+    if (new Set(c.reviewers.people.map((p) => p.login.toLowerCase())).size !== c.reviewers.people.length)
       ctx.addIssue({ code: 'custom', message: 'Duplicate reviewers' });
-    const reserved = ['rfr', 'ready', 'integrated', 'auto'];
-    if (c.labels.some((r) => reserved.includes(r.name.toLowerCase())))
+    if (new Set(c.collaboration.managers.map((name) => name.toLowerCase())).size !== c.collaboration.managers.length)
+      ctx.addIssue({ code: 'custom', message: 'Duplicate collaboration managers' });
+    const domains = new Set(c.reviewers.domains.map((d) => d.name));
+    if (domains.has('unknown') || domains.size !== c.reviewers.domains.length)
+      ctx.addIssue({ code: 'custom', message: 'Duplicate or reserved review domain' });
+    for (const person of c.reviewers.people)
+      if (
+        new Set(person.domains).size !== person.domains.length ||
+        (person.domains.includes('*') ? person.domains.length !== 1 : person.domains.some((d) => !domains.has(d)))
+      )
+        ctx.addIssue({ code: 'custom', message: `Invalid review domains for ${person.login}` });
+    if (c.labels.some((r) => workflowLabels.includes(r.name.toLowerCase())))
       ctx.addIssue({ code: 'custom', message: 'Workflow labels are managed by Piper' });
+    for (const rule of c.labels) {
+      if (rule.titleTypes.some((type) => !c.title.types.includes(type)))
+        ctx.addIssue({ code: 'custom', message: `Unknown title type in label ${rule.name}` });
+      if (rule.allFiles.length && (rule.files.length || rule.titleTypes.length))
+        ctx.addIssue({ code: 'custom', message: `allFiles must be the only condition for label ${rule.name}` });
+      if (rule.name.toLowerCase() === 'documentation' && !rule.allFiles.length)
+        ctx.addIssue({ code: 'custom', message: 'The documentation label requires allFiles' });
+    }
     if (new Set(c.labels.map((r) => r.name.toLowerCase())).size !== c.labels.length)
       ctx.addIssue({ code: 'custom', message: 'Duplicate labels' });
   });

@@ -66,6 +66,44 @@ describe('on-demand release policy', () => {
     expect(api.tags.size).toBe(0);
     expect(api.releases).toEqual([]);
   });
+  it('does not turn Piper collaboration or reviewer grants into production release permission', async () => {
+    const { gh, api } = await releaseFixture();
+    gh.config!.collaboration.managers = ['bob'];
+    expect(await gh.canManage('bob')).toBe(true);
+    expect(gh.config!.reviewers.people.some((r) => r.login === 'bob')).toBe(true);
+    gh.actor = 'bob';
+    await expect(prepare(gh)).rejects.toThrow('maintain / admin');
+    await expect(publishRelease(gh, 1, 'bob')).rejects.toThrow('maintain / admin');
+    expect(api.writes()).toHaveLength(0);
+  });
+  it('pauses an automatic release when its requester loses release authority', async () => {
+    vi.useFakeTimers();
+    const { gh, api } = await releaseFixture();
+    const row = (await prepare(gh))!;
+    api.permissions.carol = 'write';
+    vi.advanceTimersByTime(RELEASE_DELAY_MS);
+    await syncRelease(cold(gh, api), row);
+    expect(mergeCalls(api)).toHaveLength(0);
+    expect((await releaseGate(gh, api.pr)).reasons).toContain('发布入口需要 maintain / admin 维护者权限');
+    const next = cold(gh, api, 'reauthorized-release');
+    api.permissions.bob = 'maintain';
+    next.actor = 'bob';
+    expect((await prepare(next))?.mergeAfter).toBe(row.mergeAfter);
+    await syncRelease(cold(gh, api), row);
+    expect(mergeCalls(api)).toHaveLength(1);
+  });
+  it('rechecks the manual publisher after the last deployment verification', async () => {
+    const { gh, api } = await releaseFixture();
+    await prepare(gh);
+    let evidenceReads = 0;
+    api.extra = async (route) => {
+      if (route.endsWith('/attempts/{attempt_number}/jobs') && ++evidenceReads === 2) api.permissions.carol = 'write';
+      return undefined;
+    };
+    await expect(publishRelease(gh, 1, 'carol')).rejects.toThrow('maintain / admin');
+    expect(await gh.getRecord(1, 'release-approval:' + api.pr.head.sha)).toBeUndefined();
+    expect(mergeCalls(api)).toHaveLength(0);
+  });
   it('updates an existing release and contributors without resetting its deadline', async () => {
     const { gh, api } = await releaseFixture();
     const row = (await prepare(gh))!;
@@ -148,7 +186,8 @@ describe('on-demand release policy', () => {
   });
   it('never requests reviewers for a trusted release but keeps ordinary PR policy intact', async () => {
     const { gh, api } = await releaseFixture();
-    gh.config!.reviewers = { pool: ['bob'], count: 1, remindHours: 24, rotateHours: 48 };
+    gh.config!.reviewers.people = [{ login: 'bob', domains: ['*'] }];
+    gh.config!.reviewers.autoAssign = true;
     await prepare(gh);
     api.reviews = [];
     await reconcilePR(gh, 1, true);
@@ -215,6 +254,37 @@ describe('on-demand release policy', () => {
 });
 
 describe('release workflow authentication', () => {
+  it('revalidates both workflow identities after the scheduled waiting period', async () => {
+    vi.useFakeTimers();
+    const { gh, api } = await releaseFixture();
+    api.permissions.bob = 'maintain';
+    const run = {
+      id: 15,
+      event: 'workflow_dispatch',
+      status: 'completed',
+      conclusion: 'success',
+      path: '.github/workflows/release.yml',
+      head_branch: 'main',
+      created_at: new Date().toISOString(),
+      repository: { full_name: repo },
+      head_repository: { full_name: repo },
+      actor: { login: 'bob', type: 'User' },
+      triggering_actor: { login: 'carol', type: 'User' },
+    };
+    api.extra = async (route) => (route === 'GET /repos/{owner}/{repo}/actions/runs/{run_id}' ? run : undefined);
+    const row = (await requestRelease(gh, 15))!;
+    vi.advanceTimersByTime(RELEASE_DELAY_MS);
+    api.permissions.bob = 'write';
+    await syncRelease(cold(gh, api), row);
+    expect(mergeCalls(api)).toHaveLength(0);
+    api.permissions.bob = 'maintain';
+    api.permissions.carol = 'write';
+    await syncRelease(cold(gh, api), row);
+    expect(mergeCalls(api)).toHaveLength(0);
+    api.permissions.carol = 'admin';
+    await syncRelease(cold(gh, api), row);
+    expect(mergeCalls(api)).toHaveLength(1);
+  });
   it.each(['success', 'actor', 'rerunner', 'branch', 'event', 'path', 'fork', 'failed'])(
     'validates %s',
     async (mode) => {

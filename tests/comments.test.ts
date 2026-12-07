@@ -32,7 +32,7 @@ describe('compact collaboration comments', () => {
   it('creates the status first and keeps welcome and automatic assignment records inside it', async () => {
     const { env, api, gh } = await fixture();
     api.reviews = [];
-    api.config = 'enabled: true\ndryRun: false\nreviewers:\n  pool: [bob]\n  count: 1';
+    api.config = 'enabled: true\ndryRun: false\nreviewers:\n  people: [{login: bob, domains: ["*"]}]';
     const job: Job = {
       id: 'opened',
       repo,
@@ -47,7 +47,7 @@ describe('compact collaboration comments', () => {
     expect(api.comments[0].id).toBe(main.id);
     expect(main.body.startsWith(STATUS_MARKER)).toBe(true);
     expect(main.body).toContain(gh.config!.welcome.pr);
-    expect((await gh.records(1)).map((r) => r.key)).toContain('review-plan:opened');
+    expect((await gh.records(1)).some((r) => r.key.startsWith('review-plan:opened#'))).toBe(true);
     expect(api.pr.requested_reviewers).toEqual([{ login: 'bob' }]);
     expect(await processJob(env, job, api)).toBe('ack');
     expect(bots(api)).toHaveLength(1);

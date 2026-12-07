@@ -70,7 +70,7 @@ async function integrationSteps(
   if (release) return [];
   if (!autoRequestValid && !policyAuto)
     return [
-      '**自动集成请求无法继续**：请求人已无仓库写权限。请维护者重新发送 `/integrate auto`，或由作者、维护者使用 `/integrate` 手动合并。',
+      '**自动集成请求无法继续**：请求人已无 Piper 协作管理权限或仓库写权限。请维护者重新发送 `/integrate auto`，或由作者、维护者使用 `/integrate` 手动合并。',
     ];
   if (
     autoRequestValid &&
@@ -128,7 +128,6 @@ async function statusBody(gh: GitHub, pr: PR, state: PRState, result?: Gate) {
     }
     return lines.join('\n');
   }
-  if (result?.stack?.detail) lines.push(plain(result.stack.detail), '');
   if (pr.merged) {
     lines.push('**已合并**', '');
     const sha = state.merge?.result?.status === 'merged' ? state.merge.result.sha : pr.merge_commit_sha;
@@ -136,14 +135,9 @@ async function statusBody(gh: GitHub, pr: PR, state: PRState, result?: Gate) {
   } else if (pr.state !== 'open') {
     lines.push('**已关闭，未合并**', '', '重新打开 PR 后会检查最新提交的 CI 和审查结果。');
   } else if (result) {
-    const policyAuto = cfg.merge.auto && !result.highRisk && (await gh.maintainer(pr.user.login));
+    const policyAuto = cfg.merge.auto && !result.highRisk && (await gh.canManage(pr.user.login));
     const pending = result.progress.filter((p) => !p.ready);
-    const actions = pending
-      .filter((p) => p.action && p.owner !== '等待' && p.owner !== '审查者')
-      .sort((a, b) => Number(b.owner === '作者') - Number(a.owner === '作者'));
-    const reviews = pending.filter((p) => p.owner === '审查者' && p.action);
-    const waiting = pending.filter((p) => p.owner === '等待');
-    const reviewers = [...new Set(pr.requested_reviewers.map((r) => r.login))].sort().map(profile).join('、');
+    const needsAction = pending.some((p) => p.owner === '作者' || p.owner === '维护者');
     const mergeStatus = state.merge?.result?.status;
     lines.push(
       state.merge
@@ -156,22 +150,11 @@ async function statusBody(gh: GitHub, pr: PR, state: PRState, result?: Gate) {
               : '**正在核实异步合并结果。**'
         : result.ready
           ? '**检查已满足，等待合并。**'
-          : actions.length
+          : needsAction
             ? '**需要处理以下事项。**'
             : '**等待检查或审查，作者暂时无需操作。**',
       '',
     );
-    if (actions.length)
-      lines.push('#### 需要处理', '', ...actions.map((p) => `- **${p.owner ?? '维护者'}**：${plain(p.action!)}`), '');
-    if (reviews.length)
-      lines.push(
-        '#### 等待处理',
-        '',
-        ...reviews.map((p) => `- **审查者** ${reviewers}：${plain(p.action!)} ${plain(p.detail)}。`),
-        '',
-      );
-    if (waiting.length)
-      lines.push('#### 等待系统检查', '', ...waiting.map((p) => `- ${plain(p.name)}：${plain(p.detail)}。`), '');
     if (state.merge) lines.push(mergeFeedback(state.merge), '');
     if (result.ready && !state.merge) {
       const automatic =
@@ -206,54 +189,21 @@ async function statusBody(gh: GitHub, pr: PR, state: PRState, result?: Gate) {
       '#### 检查进度',
       '',
     );
-    for (const item of result.progress)
+    const people = (logins: string[]) => logins.map(profile).join('、');
+    for (const item of result.progress) {
       lines.push(`- [${item.ready ? 'x' : ' '}] ${plain(item.name)}：${plain(item.detail)}`);
-    const people = (logins: string[]) => logins.map(profile).join('、') || '暂无';
-    lines.push(
-      '',
-      '<details>',
-      '<summary>审查详情</summary>',
-      '',
-      `已批准当前提交：${people(result.reviewers)}。`,
-      `等待审查：${people(pr.requested_reviewers.map((r) => r.login).sort())}。`,
-    );
-    if (!pr.draft && pr.requested_reviewers.length)
-      lines.push(`请协助审查 [PR #${pr.number}](${url})；批准请在 GitHub 的 Review changes 中选择 Approve。`);
-    for (const review of result.reviewDetails ?? []) {
-      if (!result.reviewers.includes(review.login)) {
-        const commit = `[${review.sha.slice(0, 7)}](https://github.com/${gh.repo}/pull/${pr.number}/files/${review.sha})`;
-        if (
-          review.state === 'APPROVED' &&
-          review.sha !== pr.head.sha &&
-          result.outdatedReviewers?.includes(review.login)
-        )
+      if (item.name === '人工审查' && result.review) {
+        for (const domain of result.review.domains)
           lines.push(
-            `- ${profile(review.login)} 的批准对应旧提交 ${commit}，未覆盖当前提交 \`${pr.head.sha.slice(0, 7)}\`，该历史批准不代表当前审查任务。`,
+            `  - ${plain(domain.name)}：${people(domain.approved) || (domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理')}`,
           );
-        else
-          lines.push(
-            `- ${profile(review.login)}：${plain(({ APPROVED: '已批准，未计入有效批准', CHANGES_REQUESTED: '要求修改', DISMISSED: '审查已撤销' } as Record<string, string>)[review.state] ?? review.state)}，对应 ${commit}。`,
-          );
+        if (!item.ready && result.review.pending.length) lines.push(`  - 等待审查：${people(result.review.pending)}。`);
+        if (result.review.advisory.length)
+          lines.push(`  - 参考审查：${people(result.review.advisory)}（不计入必要批准）。`);
       }
+      if (!item.ready && item.action && item.owner !== '等待' && item.action !== item.detail)
+        lines.push(`  - **${item.owner ?? '维护者'}**：${plain(item.action)}`);
     }
-    lines.push('', '</details>');
-    if (result.labelRules?.length)
-      lines.push(
-        '',
-        '<details>',
-        '<summary>标签与审查规则</summary>',
-        '',
-        '本次修改匹配以下标签与审查规则：',
-        '',
-        ...result.labelRules.map(
-          (r) =>
-            `- \`${plain(r.name)}\`：${plain(r.reason)}；至少 ${r.minimum} 位批准者；审查池：${people(r.reviewers)}。`,
-        ),
-        '',
-        '维护者可使用 /label add/remove 标签名 调整展示标签，或使用 /label auto 标签名 恢复自动规则；审查要求仍按修改范围计算。',
-        '',
-        '</details>',
-      );
     if (cfg.welcome.pr) lines.push('', safeText(cfg.welcome.pr));
     const metadata = state.metadata;
     if (metadata.summary || metadata.author || metadata.contributors?.length || metadata.tag) {
@@ -416,7 +366,7 @@ export async function integrationNotice(gh: GitHub, pr: PR, state: PRState, resu
       pr,
       state,
       true,
-      cfg.merge.auto && !result.highRisk && (await gh.maintainer(pr.user.login)),
+      cfg.merge.auto && !result.highRisk && (await gh.canManage(pr.user.login)),
       result.autoRequestValid,
     )),
     '',

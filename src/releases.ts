@@ -1,7 +1,7 @@
 import { integratedMessage } from './commits';
 import { allowed } from './config';
 import type { GitHub } from './github';
-import { getPR } from './pulls';
+import { getPR } from './pr-data';
 import { notesFor } from './release-notes';
 import {
   RELEASE_DELAY_MS,
@@ -136,10 +136,20 @@ async function updateRelease(gh: GitHub, pr: PR, plan: ReleasePlan) {
 }
 // Only explicit, authenticated commands/dispatches call this with force=true.
 // Cron is reconciliation only and must never create a release.
-export async function prepareRelease(gh: GitHub, _date: Date, force = false): Promise<ReleaseRow | null> {
+export async function prepareRelease(
+  gh: GitHub,
+  _date: Date,
+  force = false,
+  workflowActor?: string,
+): Promise<ReleaseRow | null> {
   ensureRelease(gh);
   if (!force) return null;
-  if (!(await releaseMaintainer(gh, gh.actor))) throw new Denied('发布入口需要 maintain / admin 维护者权限');
+  const authorize = async () => {
+    if (!(await releaseMaintainer(gh, gh.actor))) throw new Denied('发布入口需要 maintain / admin 维护者权限');
+    if (workflowActor && workflowActor !== gh.actor && !(await releaseMaintainer(gh, workflowActor)))
+      throw new Denied('发布请求必须来自默认分支的维护者 workflow_dispatch');
+  };
+  await authorize();
   const requestMarker = `<!-- piper-release-request:${await sha256(gh.job)} -->`;
   const prs = await gh.list<PR>('GET /repos/{owner}/{repo}/pulls', {
     state: 'all',
@@ -161,8 +171,11 @@ export async function prepareRelease(gh: GitHub, _date: Date, force = false): Pr
     if (await gh.getRecord(item.number, 'release-request:' + gh.job)) {
       const current = await getPR(gh, item.number);
       const plan = await releasePlan(gh, current);
-      if (plan && current.state === 'open') await updateRelease(gh, current, plan);
-      return releaseFor(gh, current);
+      if (current.state !== 'open' || (plan && (await gh.getRecord(item.number, 'release-armed:v2')))) {
+        if (plan && current.state === 'open') await updateRelease(gh, current, plan);
+        return releaseFor(gh, current);
+      }
+      // A receipt can predate arming after an interrupted label write. Continue preparation.
     }
     const plan = await releasePlan(gh, item);
     if (plan?.request === gh.job && item.state !== 'open') return releaseFor(gh, await getPR(gh, item.number));
@@ -195,6 +208,8 @@ export async function prepareRelease(gh: GitHub, _date: Date, force = false): Pr
             true,
           );
           if (open.length) throw new Retryable('已有 dev → main PR，重新核验后复用');
+          await gh.verifyConfig();
+          await authorize();
           return undefined;
         },
       )) ?? undefined;
@@ -216,6 +231,9 @@ export async function prepareRelease(gh: GitHub, _date: Date, force = false): Pr
     // request; a historical removal/close is permanently recorded as cancellation.
     await gh.record(pr.number, RELEASE_RECORD, plan);
   }
+  await gh.verifyConfig();
+  await authorize();
+  await gh.record(pr.number, 'release-request:' + gh.job, { actor: gh.actor, workflowActor });
   if (!(await gh.getRecord(pr.number, 'release-armed:v2'))) {
     const history = await gh.list('GET /repos/{owner}/{repo}/issues/{issue_number}/timeline', {
       issue_number: pr.number,
@@ -225,7 +243,6 @@ export async function prepareRelease(gh: GitHub, _date: Date, force = false): Pr
     else await gh.setLabels(pr.number, ['release', RELEASE_LABEL], 'release-label:' + pr.number);
     await gh.record(pr.number, 'release-armed:v2', { at: new Date().toISOString() });
   }
-  await gh.record(pr.number, 'release-request:' + gh.job, { actor: gh.actor });
   await updateRelease(gh, await getPR(gh, pr.number), plan);
   return releaseFor(gh, await getPR(gh, pr.number));
 }
@@ -248,7 +265,7 @@ export async function requestRelease(gh: GitHub, runId: number) {
   )
     throw new Denied('发布请求必须来自默认分支的维护者 workflow_dispatch');
   gh.actor = run.triggering_actor.login;
-  return prepareRelease(gh, new Date(run.created_at), true);
+  return prepareRelease(gh, new Date(run.created_at), true, run.actor.login);
 }
 async function mergeRelease(gh: GitHub, number: number, manual = false) {
   ensureRelease(gh);
@@ -264,8 +281,6 @@ async function mergeRelease(gh: GitHub, number: number, manual = false) {
     if (manual) throw new Denied('发布尚未满足条件：' + gate.reasons.join('；'));
     return;
   }
-  if (manual)
-    await gh.record(pr.number, 'release-approval:' + pr.head.sha, { head: pr.head.sha, actor: gh.actor, job: gh.job });
   const merged = await gh.write(
     'release-merge:' + number + ':' + pr.head.sha,
     'PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge',
@@ -276,16 +291,25 @@ async function mergeRelease(gh: GitHub, number: number, manual = false) {
       commit_title: plan.title,
       commit_message: '',
     },
-    async () => {
-      const current = await getPR(gh, number);
-      if (current.merged) return { merged: true, sha: current.merge_commit_sha };
-      if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha || !releaseBranches(gh, current))
-        throw new Retryable('Release HEAD 或 Base 已更新，重新核验后再合并');
-      // Repeat uncached verification immediately before the write, including cancellation.
-      const latest = await releaseGate(gh, current, !manual);
-      if (!latest.ready) throw new Retryable(latest.reasons.join('；'));
-      return undefined;
-    },
+    () =>
+      gh.fresh(async () => {
+        const current = await getPR(gh, number);
+        if (current.merged) return { merged: true, sha: current.merge_commit_sha };
+        if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha || !releaseBranches(gh, current))
+          throw new Retryable('Release HEAD 或 Base 已更新，重新核验后再合并');
+        await gh.verifyConfig();
+        const latest = await releaseGate(gh, current, !manual);
+        if (!latest.ready) throw new Retryable(latest.reasons.join('；'));
+        if (manual) {
+          if (!(await releaseMaintainer(gh, gh.actor))) throw new Denied('提前发布需要 maintain / admin 维护者权限');
+          await gh.record(pr.number, 'release-approval:' + pr.head.sha, {
+            head: pr.head.sha,
+            actor: gh.actor,
+            job: gh.job,
+          });
+        }
+        return undefined;
+      }),
   );
   if (merged && !merged.merged) throw new Retryable('GitHub 暂未允许发布合并，将自动重试');
   if (merged?.merged) gh.commandResult = integratedMessage(gh, pr, merged.sha);

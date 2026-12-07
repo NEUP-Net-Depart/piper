@@ -1,49 +1,147 @@
-# 预约系统默认分支 dev 的 .piper.yml。
+# 预约系统默认分支 dev 的完整 .piper.yml。
 enabled: true
-dryRun: true
+dryRun: false
+
 stack:
-  enabled: false # 启用自动 Stack。
-  dryRun: true # 预演；实际写入须关闭 Stack、仓库和 Worker 的 Dry-run。
+  enabled: true
+  dryRun: false
+
 welcome:
-  issue: 感谢反馈。请按 Issue 模板补充问题信息。新功能和新 UI 请先在 issue 中讨论；Bug 修复可以直接提交 PR。
-  pr: 普通贡献向 dev 提交；main 为生产分支。修改代码后，继续推送到当前分支。
-  merged: 感谢贡献。
-  image: ''
+  issue: |
+    感谢反馈，欢迎！👋
+
+    请尽可能完整的描述问题/建议。
+    Bug 请提供复现步骤、预期表现和实际表现；
+  pr: |
+    欢迎回来！请在上方查看待办事项。
+    修改代码后，继续推送到当前分支即可，会自动更新。
+  merged: |
+    感谢你的贡献！🎉
+    期待我们下次见面！
+  image: /assets/neurobounce.gif
   guide: https://github.com/NEUP-Net-Depart/Pioneer-appointment-system/issues/39
-labels:
-  - name: bug
-    titlePrefixes: ['fix:', 'fix(']
-    branches: ['fix/**', 'fix-*']
-  - name: enhancement
-    titlePrefixes: ['feat:', 'feat(']
-    branches: ['feat/**']
-  - name: documentation
-    files: ['docs/**', '**/*.md']
-  - name: area/ci
-    files: ['.github/**']
-    reviewers: []
-    reviewerCount: 2
-    minApprovals: 2
-    highRisk: true
+
+title:
+  types: [feat, fix, refactor, perf, ci, docs, test, chore, sync]
+
 reviewers:
-  pool: [] # 审查者 GitHub 登录名。
-  count: 1
+  people:
+    - login: PeterPtroc
+      domains: ['*']
+    - login: RekaYOO
+      domains: [business]
+  # 每条路径使用第一个匹配的领域。基础设施优先，未匹配的路径须由全局审查者覆盖。
+  domains:
+    - name: infrastructure
+      files:
+        - '.github/**'
+        - '.piper.yml'
+        - '.dev.vars.example'
+        - '.gitattributes'
+        - '.gitignore'
+        - '.prettierrc*'
+        - 'package.json'
+        - 'package-lock.json'
+        - 'eslint.config.*'
+        - 'playwright.config.*'
+        - 'tsconfig*.json'
+        - 'vite.config.*'
+        - 'wrangler.*'
+        - 'scripts/**'
+        - 'public/_headers'
+        - 'public/_routes.json'
+        - 'warranty-verifier/_headers'
+        - 'tests/tools/**'
+        - 'tests/deployment-readiness.test.*'
+        - 'tests/release*.test.*'
+        - 'docs/operations.md'
+        - 'docs/releases.md'
+        - 'docs/release-checks.sql'
+        - 'docs/observability/**'
+        - 'database/**'
+        - 'migrations/**'
+        - '**/migrations/**'
+    - name: business
+      files:
+        - 'frontend/**'
+        - 'functions/**'
+        - 'public/**'
+        - 'shared/**'
+        - 'src/**'
+        - 'tests/**'
+        - 'warranty-verifier/**'
+        - 'docs/**'
+        - 'README.md'
+  autoAssign: true
   remindHours: 24
   rotateHours: 48
+
+collaboration:
+  managers: [PeterPtroc, RekaYOO]
+
+labels:
+  - name: bug
+    titleTypes: [fix]
+  - name: enhancement
+    titleTypes: [feat]
+  - name: refactor
+    titleTypes: [refactor]
+  - name: documentation
+    allFiles: ['**/*.md']
+  - name: infrastructure
+    files:
+      - '.github/**'
+      - '.piper.yml'
+      - '.dev.vars.example'
+      - '.gitattributes'
+      - '.gitignore'
+      - '.prettierrc*'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'eslint.config.*'
+      - 'playwright.config.*'
+      - 'tsconfig*.json'
+      - 'vite.config.*'
+      - 'wrangler.*'
+      - 'scripts/**'
+      - 'public/_headers'
+      - 'public/_routes.json'
+      - 'warranty-verifier/_headers'
+      - 'tests/tools/**'
+      - 'tests/deployment-readiness.test.*'
+      - 'tests/release*.test.*'
+      - 'docs/operations.md'
+      - 'docs/releases.md'
+      - 'docs/release-checks.sql'
+      - 'docs/observability/**'
+  - name: database
+    files:
+      - 'database/**'
+      - 'migrations/**'
+      - '**/migrations/**'
+
 merge:
-  # 检查名与 GitHub Check Run app.id。
   requiredChecks: [test]
-  trustedCheckAppIds: []
+  trustedCheckAppIds: [15368]
   minApprovals: 1
   auto: false
   allowedBases: [dev]
   protectedBranches: [main]
-  highRiskFiles: ['.github/**', 'migrations/**', '**/migrations/**', '.piper.yml', '**/auth*', '**/security*']
+  highRiskFiles:
+    - '.github/**'
+    - '.piper.yml'
+    - 'migrations/**'
+    - '**/migrations/**'
+    - 'database/staff-migrations/**'
+    - '**/auth*'
+    - '**/security*'
   highRiskLabels: [security, high-risk]
+
 backport:
   enabled: false
   targets: []
   maxFiles: 50
+
 release:
   enabled: true
   source: dev

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GitHub } from '../src/github';
-import { gate, getPR, reconcilePR } from '../src/pulls';
+import { getPR } from '../src/pr-data';
+import { gate, reconcilePR } from '../src/pulls';
 import { commentBody, encodeRecord, prState, recordMarkers, STATUS_MARKER, visibleComment } from '../src/records';
 import { PROGRESS_END, PROGRESS_START, summarize } from '../src/status';
 import { fixture, repo, type FakeGitHub } from './fixtures';

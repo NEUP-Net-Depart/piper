@@ -39,7 +39,7 @@ npx wrangler login
 
 也可运行 `npm run manifest -- https://你的域名` 生成相同配置的 Manifest，按照 [GitHub Manifest 注册流程](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)注册。该脚本只输出 JSON，不会自动创建 App。
 
-目标仓库应启用 Squash；需要 Piper 发布时也启用 Merge Commit。配置必需 CI、人工审查、推送新提交后旧批准失效及分支删除保护。统一使用现有 Piper App。只在独立的 main 人工审查 Ruleset 中赋予 Piper PR 合并时的豁免，普通集成仍显式使用 `bypass_rules: false`，见 [Release 操作说明](docs/releases.md)。保留发布源分支和目标分支，避免合并后自动删除长期分支。
+目标仓库应启用 Squash。需要 Piper 发布时也启用 Merge Commit。配置必需 CI、人工审查、推送新提交后旧批准失效及分支删除保护。预约系统 `dev` 的正常更新入口只允许现有 Piper App，普通集成使用 `bypass_rules: false`。在独立的 `main` 人工审查 Ruleset 中保留发布所需的 Piper App 豁免。保留发布源分支和目标分支，避免合并后自动删除长期分支。设置与验证步骤见 [审查策略切换](docs/review-policy-cutover.md) 和 [Release 操作说明](docs/releases.md)。
 
 ### 3. 创建 Cloudflare 队列
 
@@ -138,7 +138,7 @@ Piper 读取每个仓库**默认分支根目录**的 `.piper.yml`。PR 自己修
 
 ### 完整示例
 
-以下示例使用 `dev` 开发分支、`main` 发布目标和 `verify` 检查。替换参与指南、审查者和实际 CI 名称；按需启用 Backport 或发布。
+以下示例使用 `dev` 开发分支、`main` 发布目标和 `verify` 检查。替换参与指南、审查者、协作管理者和实际 CI 名称；按需启用 Backport 或发布。
 
 ```yaml
 enabled: true
@@ -155,9 +155,20 @@ welcome:
   image: ''
   guide: https://github.com/YOUR_ORG/YOUR_REPO
 
+title:
+  types: [feat, fix, refactor, perf, ci, docs, test, chore, sync]
+
+collaboration:
+  managers: [reviewer-one, reviewer-two]
+
 reviewers:
-  pool: [reviewer-one, reviewer-two]
-  count: 1
+  people:
+    - {login: reviewer-one, domains: ['*']}
+    - {login: reviewer-two, domains: [business]}
+  domains:
+    - {name: infrastructure, files: ['.github/**', '.piper.yml', 'migrations/**']}
+    - {name: business, files: ['src/**', 'tests/**', '**/*.md']}
+  autoAssign: true
   remindHours: 24
   rotateHours: 48
 
@@ -172,15 +183,12 @@ merge:
   highRiskLabels: [security, high-risk]
 
 labels:
-  - name: bug
-    titlePrefixes: ['fix:', 'fix(']
-    branches: ['fix/**', 'fix-*']
-  - name: area/ci
-    files: ['.github/**']
-    reviewers: [reviewer-one, reviewer-two]
-    reviewerCount: 2
-    minApprovals: 2
-    highRisk: true
+  - {name: bug, titleTypes: [fix]}
+  - {name: enhancement, titleTypes: [feat]}
+  - {name: refactor, titleTypes: [refactor]}
+  - {name: documentation, allFiles: ['**/*.md']}
+  - {name: infrastructure, files: ['.github/**', '.piper.yml']}
+  - {name: database, files: ['migrations/**']}
 
 backport:
   enabled: false
@@ -208,18 +216,21 @@ release:
 | `welcome.issue` / `pr` / `merged` | 首次 Issue 回复、PR 状态补充说明、普通 PR 合并致谢；内置中文文案，可设空字符串关闭相应文字，单项最多 10,000 字符 |
 | `welcome.image` | 默认关闭；接受 Worker 的 `/assets/文件名` 或 HTTPS 图片地址，空字符串关闭图片；`merged` 为空时也不展示图片 |
 | `welcome.guide` | 参与指南 URL；内置值为预约系统 Issue #39，接入其他项目时应覆盖 |
-| `reviewers.pool` | 默认 `[]`，最多 30 个 GitHub 用户名，不带 `@`、不能重复；候选人须有写权限且不是 PR 作者 |
-| `reviewers.count` | 默认 `1`，范围 0–10；自动请求审查的人数，`0` 关闭仓库级自动分配，不等于无需批准；模块可提高人数 |
+| `title.types` | 默认 `[feat, fix, refactor, perf, ci, docs, test, chore, sync]`。普通 PR 使用 `[type] 描述`，类型区分大小写，描述不能为空 |
+| `reviewers.people` | 默认 `[]`，最多 30 人。`login` 使用 GitHub 用户名（不带 `@`，忽略大小写），`domains` 列出授权范围。`['*']` 授权全部领域，包括未知领域 |
+| `reviewers.domains` | 默认 `[]`，最多 20 个领域。每条规则填写唯一 `name` 和 `files`，按顺序取首个匹配。保留 `unknown` 表示未匹配的路径 |
+| `reviewers.autoAssign` | 默认 `true`。设为 `false` 时暂停新任务的自动分配，已有审查请求仍可提醒和轮换，批准要求继续生效 |
+| `collaboration.managers` | 默认 `[]`，最多 30 人。指定可管理审查和集成的人工操作者，执行时仍须有仓库写权限。正式 Reviewer 不会自动获得协作管理权限 |
 | `reviewers.remindHours` | 默认 `24`，范围 1–168 小时；未回应时提醒 |
 | `reviewers.rotateHours` | 默认 `48`，范围 2–336 小时，必须大于提醒时间；未回应时尝试换人，无可用替补时提示维护者交接 |
 | `merge.requiredChecks` | 默认 `[verify]`，1–30 个必需检查名称；填写 GitHub Checks 中的名称，不是工作流文件名；要求检查成功，跳过或 neutral 不算成功 |
 | `merge.trustedCheckAppIds` | 默认 `[]`，拒绝通过 CI 门槛；必须填写可信 CI 的 Check Run `app.id`，仅接受这些 App 的检查，不接受无法绑定 App 身份的 commit status |
-| `merge.minApprovals` | 默认 `1`，范围 1–10；当前提交所需人工批准数，作者、Bot 和旧提交的批准不计入 |
-| `merge.auto` | 默认 `false`；开启后可自动合并有写权限作者的非高风险 PR，仍检查 CI、审查和 GitHub 分支规则 |
+| `merge.minApprovals` | 默认 `1`，范围 1–10；当前提交所需人工批准人数下限，同时须满足领域覆盖和独立审查要求 |
+| `merge.auto` | 默认 `false`；开启后可自动合并具有 Piper 协作管理权限及仓库写权限作者的非高风险 PR，仍检查标题、CI、审查和 GitHub 分支规则 |
 | `merge.allowedBases` | 默认 `[dev]`；普通 Squash 合并允许的目标分支，至少一项 |
 | `merge.protectedBranches` | 默认 `[main]`；禁止普通集成和 Backport 直接写入的分支；发布流程另行校验 |
 | `merge.highRiskFiles` / `highRiskLabels` | 默认见示例；匹配后要求人工批准及显式集成请求 |
-| `labels` | 默认 `[]`，最多 50 条；按下面的规则自动设置标签和模块审查要求 |
+| `labels` | 默认 `[]`，最多 50 条；按下面的规则自动设置标签 |
 | `backport.enabled` / `targets` / `maxFiles` | 默认 `false` / `[]` / `50`；允许将已合并 PR 移植到列出的分支，目标最多 20 个，文件限制 1–100 |
 | `release.enabled` | 默认 `false`；为 Worker 仓库白名单内的仓库启用下述发布流程 |
 | `release.source` / `target` | 固定 `dev` / `main`；目标分支即使未开启发布，也不能走普通 Squash 或 Backport |
@@ -229,9 +240,11 @@ release:
 
 `merge.trustedCheckAppIds` 须使用已知可信 CI 运行记录中的 `app.id`，也适用于发布 PR。缺少必需检查时，从首次观察到当前提交起等待五分钟，再通过延迟队列任务重新检查；重启、评论和标签更新不会重置计时，队列重试或服务停用可能使实际检查延后。普通 PR 达到 250 个提交的读取上限时，Piper 停止集成并提示人工处理。
 
-当前审查责任以 GitHub 待处理审查请求为准。审查提醒和换人基于审查请求时间线；每小时 Cron 和队列等待可能使实际提醒晚于配置时间。历史审查者在距离最近一次请求、撤销或审查达到 `rotateHours` 后可重新进入候选池，优先选择未请求过的人；排除当前审查者、作者、当前批准者及要求修改者。
+当前审查责任以 GitHub 待处理审查请求为准。Piper 从有仓库写权限、具备对应领域资格的非作者、非 Bot 人员中选择，优先保留已满足的批准与仍有用的请求，再按请求历史和负载补齐缺项。审查提醒和换人基于审查请求时间线，每小时 Cron 和队列等待可能使实际提醒晚于配置时间。历史审查者在距离最近一次请求、撤销或审查达到 `rotateHours` 后可重新进入候选池。新提交使旧批准失效，Piper 可重新请求该审查者核对当前提交。
 
-自动集成请求人的写权限在刷新和执行时复核；失权后移除自动集成标签并提示重新请求。`merge.auto` 是独立的仓库规则，`/integrate cancel` 仅取消命令登记的自动请求，不会关闭它。
+自动集成请求人的 Piper 协作管理权限和仓库写权限在刷新和执行时复核。失权后移除自动集成标签并提示重新请求。`merge.auto` 是独立的仓库规则，`/integrate cancel` 仅取消命令登记的自动请求，不会关闭它。
+
+普通 PR 标题不合规时，Progress 显示标题规范并阻止集成。编辑标题会重新核验，当前提交的有效批准继续生效。提交合并请求前再次读取标题。
 
 普通集成统一使用 GitHub 异步合并 API（版本 `2026-03-10`），绑定已核验的 HEAD，指定 Squash、直接合并且不绕过规则。命令回执表示命令已处理；GitHub 受理后，Piper 更新同一回复及 PR Progress，直到确认成功或失败。`/integrate cancel` 不会撤回 GitHub 已受理的请求。
 
@@ -253,37 +266,32 @@ Stack 按最终目标检查 `merge.allowedBases`，每次只集成没有未合�
 
 操作复用现有 Progress 和 Bot 回执，失败后由事件、队列重试和每小时 Cron 持续对账。写入前后重新核验，发现外部变更即暂停后续步骤。
 
-### 标签与模块审查规则
+### 审查领域与自动标签
 
-每条 `labels` 规则必须有唯一的 `name`（1–50 字符）。`files`、`branches`、`titlePrefixes` 任一条件匹配即生效；都为空则不匹配。`branches` 匹配 PR 源分支，`titlePrefixes` 忽略大小写，`files` 同时检查重命名前后的路径。
+每条变更路径按 `reviewers.domains` 的顺序取首个匹配，重命名分别检查旧路径和新路径。`unknown` 须由全局审查者覆盖。每个涉及领域都须有当前 HEAD 的有效批准。Piper 要求尽可能由不同的合格审查者分别覆盖不同领域，人数不足时才共用一位具备资格的审查者。`merge.minApprovals` 和 `/reviewers 数字` 可要求更多有效批准。负载、提醒、轮换及人工交接只影响请求安排。无合格审查者时，Progress 提示维护者处理，集成保持阻塞。
 
-路径和分支支持 `*`（当前目录）、`**`（跨目录）、`?`（单字符），不支持复杂的扩展 glob。标签名 `rfr`、`ready`、`auto`、`integrated` 保留给 Piper。
+批准资格随当前仓库写权限和领域授权复核。有仓库写权限的人工非作者提交的有效修改请求阻止集成，直到后续有效审查、GitHub 撤销或写权限收回。`/reviewers add 用户名` 可邀请有写权限的人工审查者提供参考意见。无对应领域资格的审查不计入 Piper 必要批准。GitHub 自身的分支规则仍独立生效。
 
-| 规则字段 | 行为 |
-| --- | --- |
-| `reviewers` | 本模块的审查候选池，默认空，最多 30 人；匹配模块中存在候选人时合并模块池，否则使用仓库池 |
-| `reviewerCount` | 可选，0–10；与仓库及其他匹配模块取最大值，决定自动邀请人数 |
-| `minApprovals` | 可选，1–10；与仓库、其他匹配模块及命令设置取最大值，决定批准门槛 |
-| `highRisk` | 默认 `false`；标记高风险，停用仓库规则触发的自动合并，允许显式请求后重新核验 |
+每条 `labels` 规则须有唯一的 `name`（1–50 字符）。`files` 匹配任一变更路径，`titleTypes` 匹配合规标题中的类型，任一条件匹配即生效。`allFiles` 是独立条件，要求变更前后的所有路径都匹配，例如 `documentation`。路径支持 `*`（当前目录）、`**`（跨目录）、`?`（单字符）。
 
-模块批准人数取最高要求，不累加；不会额外要求每个模块池各自提供批准。人工移除展示标签不会降低文件规则的审查和风险要求。新增标签由 Piper 创建，人工调整会保留，`/label auto 标签名` 恢复自动管理。
+`rfr`、`ready` 和 `integrated` 互斥，`auto` 独立表示命令登记的自动集成。新增标签由 Piper 创建，人工调整会保留，`/label auto 标签名` 恢复自动管理。移除展示标签不会降低按修改范围计算的审查和风险要求。高风险规则由 `merge.highRiskFiles` 和 `merge.highRiskLabels` 单独配置。
 
 ### Backport 与发布
 
-Backport 只用于已合并 PR。启用时配置 `backport.targets`；若希望新 Backport PR 也能由 Piper 普通集成，将目标同时加入 `merge.allowedBases`。目标不能位于 `protectedBranches`，也不能等于 `release.target`。遇到补丁冲突、符号链接或不支持的文件格式时，Piper 停止自动处理并给出人工操作提示。
+Backport 只用于已合并 PR。Piper 创建的 Backport PR 沿用生成的 `Backport #编号: …` 标题。启用时配置 `backport.targets`；若希望新 Backport PR 也能由 Piper 普通集成，将目标同时加入 `merge.allowedBases`。目标不能位于 `protectedBranches`，也不能等于 `release.target`。遇到补丁冲突、符号链接或不支持的文件格式时，Piper 停止自动处理并给出人工操作提示。
 
 发布功能适用于 Worker 仓库白名单（`ALLOWED_REPOSITORIES`）内启用 `release.enabled: true` 的仓库。发布源分支、目标分支、检查和部署工作流均按该仓库的配置执行；实际写入还须满足前述 App 安装、启用、Dry-run 和停用开关要求。
 
-维护者在默认分支 Actions → **Request production release** 发起，或使用 `/release prepare`。Piper 创建或更新正式 `dev → main` PR，两小时后检查通过即自动合并。关闭 PR 或移除 `auto-release` 可取消；`/release publish` 可提前合并。
+维护者在默认分支 Actions → **Request production release** 发起，或使用 `/release prepare`。Piper 创建或更新正式 `dev → main` PR，两小时后复核发布请求人的权限和部署检查，满足条件后自动合并。关闭 PR 或移除 `auto-release` 可取消，`/release publish` 可提前合并。
 
-操作、权限和 Tag 规则见 [Release 操作说明](docs/releases.md)，预约系统配置见 `examples/appointment.piper.yml`。旧 `weekday`、`hour`、`version`、`initialVersion`、`timezone`、`minApprovals` 字段仅兼容解析，可删除；旧 v1 发布 PR 需维护者重新触发登记。
+操作、权限和 Tag 规则见 [Release 操作说明](docs/releases.md)，预约系统完整配置见 [examples/appointment.piper.yml](examples/appointment.piper.yml)，切换步骤见 [审查策略切换](docs/review-policy-cutover.md)。旧 `weekday`、`hour`、`version`、`initialVersion`、`timezone`、`minApprovals` 字段仅兼容解析，可删除；旧 v1 发布 PR 需维护者重新触发登记。
 
 ### 组织默认值与本地运行
 
 组织默认配置使用与 YAML 相同的字段，以 JSON 写入 `PIPER_ORG_DEFAULTS`，例如：
 
 ```json
-{"reviewers":{"pool":["reviewer-one","reviewer-two"]},"merge":{"requiredChecks":["verify"],"minApprovals":1}}
+{"merge":{"requiredChecks":["verify"],"minApprovals":1}}
 ```
 
 仓库 YAML 可以覆盖组织默认值，因此它不是不可覆盖的安全策略。仓库白名单、环境 Dry-run 和停用开关由 Worker 控制，GitHub 分支保护仍独立生效。组织配置样例见 `examples/organization-defaults.json`。

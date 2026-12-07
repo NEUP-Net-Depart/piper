@@ -9,10 +9,14 @@
     "image": ""
   },
   "reviewers": {
-    "pool": [],
-    "count": 1,
+    "people": [],
+    "domains": [],
+    "autoAssign": true,
     "remindHours": 24,
     "rotateHours": 48
+  },
+  "collaboration": {
+    "managers": []
   },
   "merge": {
     "trustedCheckAppIds": [],

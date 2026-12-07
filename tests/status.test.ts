@@ -43,7 +43,7 @@ const queued = (env: Env): Job[] => (env.TASKS.send as any).mock.calls.map((c: a
 
 describe('maintained PR description with a recovery comment', () => {
   it('updates the description through pending CI, failure, review, closure, reopening and merge', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.runs[0].status = 'in_progress';
     api.runs[0].conclusion = null;
     api.reviews = [];
@@ -90,7 +90,7 @@ describe('maintained PR description with a recovery comment', () => {
   });
 
   it('shows newly requested reviewers and targeted advice for draft, conflict and changes requested', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob]\n  count: 1');
+    const { gh, api } = await fixture('reviewers:\n  people: [{login: bob, domains: ["*"]}]');
     api.reviews = [];
     await reconcilePR(gh, 1);
     expect(api.pr.body).toContain('等待审查：[bob]');
@@ -113,7 +113,7 @@ describe('maintained PR description with a recovery comment', () => {
   });
 
   it('reflects pending, cancelled and stale integration requests without merging an unapproved head', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.runs[0].status = 'in_progress';
     const save = (order: number, head: string, cancelled: boolean) =>
       gh.record(
@@ -157,7 +157,7 @@ describe('maintained PR description with a recovery comment', () => {
   });
 
   it('escapes contributor content and does not use a human or another Bot status marker', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     for (const user of [
       { login: 'piper[bot]', type: 'User' },
       { login: 'other[bot]', type: 'Bot' },
@@ -186,7 +186,7 @@ describe('maintained PR description with a recovery comment', () => {
   });
 
   it('recovers a lost create and edit response without creating a second status comment', async () => {
-    const { gh, api } = await fixture('welcome:\n  pr: ""\nreviewers:\n  count: 0');
+    const { gh, api } = await fixture('welcome:\n  pr: ""\nreviewers:\n  autoAssign: false');
     api.failAfterComment = true;
     await expect(reconcilePR(gh, 1)).rejects.toThrow('Connection lost');
     await reconcilePR(cold(gh, api, 'retry-create'), 1);
@@ -209,7 +209,7 @@ describe('maintained PR description with a recovery comment', () => {
   });
 
   it('reads a new head again when it changes during reviewer assignment', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob]\n  count: 1');
+    const { gh, api } = await fixture('reviewers:\n  people: [{login: bob, domains: ["*"]}]');
     api.reviews = [];
     const request = api.request.bind(api);
     let assigned = false;
@@ -273,11 +273,11 @@ describe('status refresh jobs', () => {
 
   it('preserves a manual label removal while refreshing workflow labels', async () => {
     const { env, api } = await fixture();
-    api.config += 'labels:\n  - name: bug\n    titlePrefixes: ["fix:"]';
+    api.config += 'labels:\n  - name: bug\n    titleTypes: [fix]';
     api.pr.labels = [{ name: 'bug' }];
     expect(await processJob(env, await commandJob(api, '/label remove bug'), api)).toBe('ack');
     await processJob(env, queued(env).at(-1)!, api);
-    expect(api.pr.labels.map((l) => l.name).sort()).toEqual(['ready', 'rfr']);
+    expect(api.pr.labels.map((l) => l.name).sort()).toEqual(['ready']);
     expect(statuses(api)).toHaveLength(1);
   });
 });
@@ -291,7 +291,7 @@ describe('repository welcome configuration', () => {
   });
 
   it('keeps PR welcome in the status and leaves congratulations to the final notice', async () => {
-    const { gh, api } = await fixture('welcome:\n  pr: 请参考仓库贡献指南。\nreviewers:\n  count: 0');
+    const { gh, api } = await fixture('welcome:\n  pr: 请参考仓库贡献指南。\nreviewers:\n  autoAssign: false');
     await welcome(gh, 2, api.pr.user, 'issue');
     await reconcilePR(gh, 1);
     await reconcilePR(cold(gh, api, 'duplicate-open'), 1);
@@ -311,7 +311,7 @@ describe('repository welcome configuration', () => {
   });
 
   it('allows each welcome to be disabled without disabling progress in the description', async () => {
-    const { gh, api } = await fixture('welcome:\n  issue: ""\n  pr: ""\n  merged: ""\nreviewers:\n  count: 0');
+    const { gh, api } = await fixture('welcome:\n  issue: ""\n  pr: ""\n  merged: ""\nreviewers:\n  autoAssign: false');
     await welcome(gh, 2, api.pr.user, 'issue');
     await reconcilePR(gh, 1);
     api.pr.state = 'closed';

@@ -27,7 +27,7 @@ const command = (gh: GitHub, api: FakeGitHub, id: number, body: string) => {
 
 describe('Skara integration notification lifecycle', () => {
   it('first notifies when ready, then updates the same notice across regressions and new commits', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.reviews = [];
     await reconcilePR(gh, 1);
     await notifyPR(gh, 1);
@@ -71,7 +71,7 @@ describe('Skara integration notification lifecycle', () => {
   });
 
   it('previews exactly the commit message later used for Squash, safely containing Markdown fences', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     const summary = 'A summary\n```\nNot an instruction\n```';
     await command(gh, api, 1, '/summary ' + summary);
     await notifyPR(gh, 1);
@@ -125,7 +125,7 @@ describe('Skara integration notification lifecycle', () => {
   });
 
   it('lets a read-only author integrate only after CI and review, preserving a single congratulations image', async () => {
-    const { gh, env, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, env, api } = await fixture('reviewers:\n  autoAssign: false');
     api.permissions.alice = 'read';
     const approved = api.reviews[0];
     const request = async () => {
@@ -200,7 +200,7 @@ describe('Skara integration notification lifecycle', () => {
   });
 
   it('updates the notice on close and reopen, and adds no extra welcome or thanks', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     await reconcilePR(gh, 1);
     await notifyPR(gh, 1);
     const id = readyRows(api)[0].id;
@@ -264,7 +264,7 @@ describe('Skara integration notification lifecycle', () => {
 
 describe('explicit manual and automatic integration', () => {
   it('does not auto-merge after a failed manual request', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.runs[0].status = 'in_progress';
     await command(gh, api, 1, '/integrate');
     expect(api.pr.merged).toBe(false);
@@ -277,7 +277,7 @@ describe('explicit manual and automatic integration', () => {
   });
 
   it('waits for auto, cancels with manual and requires a new request after a new head', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.runs[0].status = 'in_progress';
     await command(gh, api, 1, '/integrate auto');
     expect((await prState(gh, api.pr)).integrate_mode).toBe('auto');

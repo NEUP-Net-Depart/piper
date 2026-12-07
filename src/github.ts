@@ -1,6 +1,6 @@
 import { Octokit } from 'octokit';
 import { createAppAuth } from '@octokit/auth-app';
-import { allowed, type Config } from './config';
+import { allowed, parseConfig, type Config } from './config';
 import { Denied, Retryable, names, sha256, statusCode, type Env, type PR } from './types';
 import {
   commentBody,
@@ -22,10 +22,12 @@ export class GitHub {
   readonly owner: string;
   readonly name: string;
   config?: Config;
+  private configSource?: { ref: string; sha: string };
   actor = 'piper';
   commandOrder = 0;
   commandName?: string;
   commandResult?: string;
+  commandReceiptPending = false;
   readonly ciStartupRefreshes = new Map<number, { head: string; at: number }>();
   readonly mergePolls = new Map<number, number>();
   readonly stackRefreshes = new Map<number, string>();
@@ -141,17 +143,48 @@ export class GitHub {
     rows.push(structuredClone(comment));
     this.lists.set(key, Promise.resolve(rows));
   }
-  async permission(login: string) {
+  async humanAccess(login: string) {
+    if (login.toLowerCase() === this.env.BOT_LOGIN.toLowerCase()) return;
     try {
-      return (await this.read('GET /repos/{owner}/{repo}/collaborators/{username}/permission', { username: login }))
-        .permission as string;
+      const access = await this.read('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
+        username: login,
+      });
+      if (access.user?.type === 'User' && access.user.login?.toLowerCase() === login.toLowerCase()) return access;
     } catch (e) {
-      if (statusCode(e) === 404) return 'none';
-      throw e;
+      if (statusCode(e) !== 404) throw e;
     }
   }
-  async maintainer(login: string) {
-    return ['admin', 'maintain', 'write'].includes(await this.permission(login));
+  async humanWriter(login: string) {
+    return this.sharedRead(`human-writer:${login.toLowerCase()}`, async () => {
+      const access = await this.humanAccess(login);
+      return ['admin', 'maintain', 'write'].includes(access?.permission);
+    });
+  }
+  async canManage(login: string) {
+    return (
+      !!this.config?.collaboration.managers.some((manager) => manager.toLowerCase() === login.toLowerCase()) &&
+      (await this.humanWriter(login))
+    );
+  }
+  private async trustedConfig() {
+    const repo = await this.read('GET /repos/{owner}/{repo}');
+    if (repo.full_name?.toLowerCase() !== this.repo.toLowerCase()) throw new Denied('Repository identity changed');
+    if (typeof repo.default_branch !== 'string' || !repo.default_branch) throw new Denied('Missing default branch');
+    // Use the full ref so a tag or pull ref cannot shadow the repository's default branch.
+    const ref = 'refs/heads/' + repo.default_branch;
+    return { ref, ...(await this.content('.piper.yml', ref)) };
+  }
+  async loadConfig() {
+    const { ref, sha, text } = await this.trustedConfig();
+    this.config = parseConfig(this.env.ORG_DEFAULTS, text);
+    this.configSource = { ref, sha };
+    return this.configSource;
+  }
+  async verifyConfig() {
+    if (!this.configSource) return;
+    const { ref, sha } = await this.trustedConfig();
+    if (ref !== this.configSource.ref || sha !== this.configSource.sha)
+      throw new Retryable('Trusted configuration changed during operation');
   }
   get dryRun() {
     return this.env.DRY_RUN !== 'false' || this.config?.dryRun !== false;

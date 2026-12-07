@@ -1,39 +1,20 @@
 import { z } from 'zod';
-import { matches, type Config } from './config';
+import { matches, phaseLabels, workflowLabels, type Config } from './config';
 import type { GitHub } from './github';
-import { Denied, sha256, type Gate, type Metadata, type PR, type PRState } from './types';
+import { changedPaths, type ChangedFile } from './pr-data';
+import { titleType } from './pr-title';
+import { Denied, sha256, type Gate, type PR, type PRState } from './types';
 
-export const workflowLabels = ['rfr', 'ready', 'integrated', 'auto'];
-export interface ChangedFile {
-  filename: string;
-  previous_filename?: string;
-}
 export function matchingRules(config: Config, pr: PR, files: ChangedFile[]) {
-  return config.labels.filter(
-    (rule) =>
-      rule.titlePrefixes.some((p) => pr.title.toLowerCase().startsWith(p.toLowerCase())) ||
-      rule.branches.some((p) => matches(p, pr.head.ref)) ||
-      rule.files.some((p) =>
-        files.some((f) => matches(p, f.filename) || (f.previous_filename && matches(p, f.previous_filename))),
-      ),
-  );
-}
-export function reviewPolicy(config: Config, pr: PR, files: ChangedFile[], metadata: Metadata = {}) {
-  const rules = matchingRules(config, pr, files);
-  const modulePool = rules.flatMap((r) => r.reviewers);
-  return {
-    rules,
-    pool: [
-      ...new Map((modulePool.length ? modulePool : config.reviewers.pool).map((p) => [p.toLowerCase(), p])).values(),
-    ],
-    count: Math.max(config.reviewers.count, ...rules.map((r) => r.reviewerCount ?? 0)),
-    minimum: Math.max(
-      config.merge.minApprovals,
-      metadata.requiredReviews ?? 0,
-      ...rules.map((r) => r.minApprovals ?? 0),
-    ),
-    highRisk: rules.some((r) => r.highRisk || config.merge.highRiskLabels.includes(r.name)),
-  };
+  const type = titleType(config, pr.title);
+  const paths = changedPaths(files);
+  return config.labels.filter((rule) => {
+    if (rule.allFiles.length)
+      return (
+        files.length > 0 && files.length < 3000 && paths.every((path) => rule.allFiles.some((p) => matches(p, path)))
+      );
+    return (type && rule.titleTypes.includes(type)) || paths.some((path) => rule.files.some((p) => matches(p, path)));
+  });
 }
 
 // Bound label mutations while allowing the usual phase transition in one refresh.
@@ -57,7 +38,7 @@ export async function syncLabels(
       !event.label?.name ||
       !event.actor?.login ||
       event.actor.type === 'Bot' ||
-      event.actor.login === gh.env.BOT_LOGIN
+      event.actor.login.toLowerCase() === gh.env.BOT_LOGIN.toLowerCase()
     )
       continue;
     const name = event.label.name as string,
@@ -66,51 +47,38 @@ export async function syncLabels(
     if (!old || Date.parse(event.created_at) >= Date.parse(old.at))
       overrides.set(key, { name, mode: event.event === 'labeled' ? 'add' : 'remove', at: event.created_at });
   }
-  const desired = new Set(matchingRules(gh.config!, pr, files).map((r) => r.name));
+  // Leave the content labels of closed history alone, except for explicit command overrides.
+  const current = new Map(pr.labels.map((l) => [l.name.toLowerCase(), l.name]));
+  const automatic = new Set(matchingRules(gh.config!, pr, files).map((r) => r.name));
+  const desired = new Set(
+    pr.state === 'open'
+      ? automatic
+      : [...current].filter(([key]) => !workflowLabels.includes(key)).map(([, name]) => name),
+  );
   for (const [key, decision] of overrides) {
     if (workflowLabels.includes(key)) continue;
-    if (decision.mode !== 'auto')
-      for (const name of desired) {
-        if (name.toLowerCase() === key) desired.delete(name);
-      }
+    if (pr.state !== 'open' && state.metadata.labels?.[key]?.mode !== 'auto') continue;
+    for (const name of desired) if (name.toLowerCase() === key) desired.delete(name);
     if (decision.mode === 'add') desired.add(decision.name);
+    if (decision.mode === 'auto') {
+      const name = [...automatic].find((label) => label.toLowerCase() === key);
+      if (name) desired.add(name);
+    }
   }
-  if (pr.merged) desired.add('integrated');
-  else if (pr.state === 'open') {
-    if (!pr.draft) desired.add('rfr');
-    if (gate?.ready) desired.add('ready');
-    if (state.integration === 'requested' && gate?.autoRequestValid !== false) desired.add('auto');
-  }
-  const current = new Map(pr.labels.map((l) => [l.name.toLowerCase(), l.name]));
+  const phase = pr.merged
+    ? 'integrated'
+    : pr.state === 'open' && !pr.draft
+      ? gate?.ready
+        ? 'ready'
+        : 'rfr'
+      : undefined;
+  if (phase) desired.add(phase);
+  if (pr.state === 'open' && state.integration === 'requested' && gate?.autoRequestValid !== false) desired.add('auto');
   const wanted = new Set([...desired].map((n) => n.toLowerCase()));
   const additions = [...desired].filter((n) => !current.has(n.toLowerCase()));
   let budget = 4;
-  if (additions.length) {
-    const definitions = await gh.list('GET /repos/{owner}/{repo}/labels');
-    const missing = additions.filter((n) => !definitions.some((d) => d.name.toLowerCase() === n.toLowerCase()));
-    for (const name of missing.slice(0, budget)) {
-      await gh.write(
-        'label-definition:' + name,
-        'POST /repos/{owner}/{repo}/labels',
-        {
-          name,
-          color: (await sha256(name)).slice(0, 6),
-          description: workflowLabels.includes(name) ? 'Piper 协作阶段' : 'Piper 仓库配置标签',
-        },
-        async () =>
-          (await gh.list('GET /repos/{owner}/{repo}/labels')).find((d) => d.name.toLowerCase() === name.toLowerCase()),
-      );
-    }
-    if (missing.length > budget) return !gh.dryRun;
-    budget -= missing.length;
-  }
-  const owned = new Set([...managed, ...additions.map((n) => n.toLowerCase()), ...workflowLabels]);
-  if ([...owned].some((n) => !managed.has(n)))
-    await gh.record(pr.number, 'labels-owned:' + (await sha256(gh.job)), [...owned]);
-  await gh.setLabels(pr.number, additions, 'label-sync:' + gh.job);
-  const removals = [...current].filter(([key]) => owned.has(key) && !wanted.has(key)).map(([, name]) => name);
-  for (const name of removals.slice(0, budget)) {
-    await gh.write(
+  const remove = (name: string) =>
+    gh.write(
       'label-cleanup:' + gh.job + ':' + name,
       'DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}',
       { issue_number: pr.number, name },
@@ -121,13 +89,51 @@ export async function syncLabels(
         return labels.some((l) => l.name.toLowerCase() === name.toLowerCase()) ? undefined : labels;
       },
     );
+  // Clear the previous phase before adding its replacement, including when a write is retried.
+  for (const [key, name] of current) {
+    if (phaseLabels.includes(key) && !wanted.has(key)) {
+      await remove(name);
+      current.delete(key);
+      budget--;
+    }
   }
+  if (additions.length) {
+    const definitions = await gh.list('GET /repos/{owner}/{repo}/labels');
+    const missing = additions.filter((n) => !definitions.some((d) => d.name.toLowerCase() === n.toLowerCase()));
+    for (const name of missing.slice(0, budget)) {
+      await gh.write(
+        'label-definition:' + name,
+        'POST /repos/{owner}/{repo}/labels',
+        {
+          name,
+          color: (await sha256(name)).slice(0, 6),
+          description:
+            name === 'auto' ? 'Piper 自动集成' : phaseLabels.includes(name) ? 'Piper 协作阶段' : 'Piper 仓库配置标签',
+        },
+        async () =>
+          (await gh.list('GET /repos/{owner}/{repo}/labels')).find((d) => d.name.toLowerCase() === name.toLowerCase()),
+      );
+    }
+    if (missing.length > budget) return !gh.dryRun;
+    budget -= missing.length;
+  }
+  const returnedToAuto = [...overrides]
+    .filter(([key, decision]) => decision.mode === 'auto' && current.has(key))
+    .map(([key]) => key);
+  const owned = new Set([...managed, ...additions.map((n) => n.toLowerCase()), ...returnedToAuto, ...workflowLabels]);
+  if (owned.size > managed.size) {
+    const labels = [...owned].sort();
+    await gh.record(pr.number, 'labels-owned:' + (await sha256(JSON.stringify([gh.job, labels]))), labels);
+  }
+  await gh.setLabels(pr.number, additions, 'label-sync:' + gh.job);
+  const removals = [...current].filter(([key]) => owned.has(key) && !wanted.has(key)).map(([, name]) => name);
+  for (const name of removals.slice(0, budget)) await remove(name);
   return removals.length > budget && !gh.dryRun;
 }
 
 export function assertManualLabel(name: string) {
   if (workflowLabels.includes(name.toLowerCase()))
     throw new Denied(
-      'rfr、ready、auto 和 integrated 是 Piper 维护的协作阶段标签，根据实际状态计算，不能通过 /label 手动修改。',
+      'rfr、ready 和 integrated 是 Piper 维护的协作阶段标签，auto 表示自动集成。所有这些标签均根据实际状态计算，不能通过 /label 手动修改。',
     );
 }

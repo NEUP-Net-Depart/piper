@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import { GitHub, type Requester } from '../src/github';
 import { parseConfig } from '../src/config';
-import type { Env, Job, PR } from '../src/types';
+import { sha256, type Env, type Job, type PR } from '../src/types';
 
 export const repo = 'NEUP-Net-Depart/Pioneer-appointment-system';
 export function testEnv(overrides: Partial<Env> = {}): Env {
@@ -17,7 +17,11 @@ export function testEnv(overrides: Partial<Env> = {}): Env {
     DRY_RUN: 'false',
     EMERGENCY_STOP: 'false',
     STOPPED_REPOSITORIES: '',
-    ORG_DEFAULTS: '{"merge":{"trustedCheckAppIds":[1]}}',
+    ORG_DEFAULTS: JSON.stringify({
+      merge: { trustedCheckAppIds: [1] },
+      collaboration: { managers: ['alice', 'carol'] },
+      reviewers: { people: ['bob', 'carol'].map((login) => ({ login, domains: ['*'] })) },
+    }),
     PUBLIC_URL: 'https://piper.example.test',
     ...overrides,
   };
@@ -26,7 +30,7 @@ export function pull(overrides: Partial<PR> = {}): PR {
   return {
     number: 1,
     created_at: new Date().toISOString(),
-    title: 'fix: repair booking',
+    title: '[fix] repair booking',
     body: '',
     state: 'open',
     draft: false,
@@ -60,8 +64,9 @@ export class FakeGitHub implements Requester {
   ];
   statuses: any[] = [];
   permissions: Record<string, string> = { alice: 'write', bob: 'write', carol: 'maintain', mallory: 'read' };
+  accountTypes: Record<string, string> = {};
   calls: { route: string; args: any }[] = [];
-  config = 'enabled: true\ndryRun: false\nreviewers:\n  count: 0\n';
+  config = 'enabled: true\ndryRun: false\nreviewers:\n  autoAssign: false\n';
   issueHistory: any[] = [];
   timeline: any[] = [];
   repoLabels: any[] = ['bug', 'documentation', 'rfr', 'ready', 'integrated', 'auto'].map((name) => ({ name }));
@@ -107,7 +112,12 @@ export class FakeGitHub implements Requester {
       return { data: { number: this.pr.number, user: this.pr.user, pull_request: {} } };
     if (route === 'GET /repos/{owner}/{repo}/issues/{issue_number}/timeline') return { data: this.timeline };
     if (route.includes('/collaborators/{username}/permission'))
-      return { data: { permission: this.permissions[args.username] ?? 'none' } };
+      return {
+        data: {
+          permission: this.permissions[args.username.toLowerCase()] ?? 'none',
+          user: { login: args.username, type: this.accountTypes[args.username.toLowerCase()] ?? 'User' },
+        },
+      };
     if (route === 'GET /repos/{owner}/{repo}/contents/{path}') {
       const bytes = new TextEncoder().encode(this.config);
       return {
@@ -116,7 +126,7 @@ export class FakeGitHub implements Requester {
           encoding: 'base64',
           content: btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join('')),
           size: bytes.length,
-          sha: 'config123',
+          sha: await sha256(this.config),
         },
       };
     }

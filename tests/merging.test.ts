@@ -357,6 +357,26 @@ describe('durable asynchronous integration', () => {
     expect(f.api.pr.merged).toBe(true);
     expect(f.api.calls.filter((c) => c.route === submit)).toHaveLength(1);
   });
+  it('recovers the accepted request if the combined feedback and command receipt write fails', async () => {
+    const f = await request();
+    const original = f.api.request.bind(f.api);
+    let interrupted = false;
+    f.api.request = async (route, args) => {
+      if (!interrupted && route.startsWith('PATCH ') && args.body?.includes('GitHub 已受理合并请求')) {
+        interrupted = true;
+        throw new Error('Command receipt not saved');
+      }
+      return original(route, args);
+    };
+    expect(await f.run()).toBe('retry');
+    expect((await prState(f.gh, f.api.pr)).merge?.accepted).toBeDefined();
+    expect(await f.gh.getRecord(1, 'command-done:' + f.job.id)).toBeUndefined();
+    expect(await f.run()).toBe('ack');
+    expect(f.api.calls.filter((c) => c.route === submit)).toHaveLength(1);
+    expect(await f.gh.getRecord(1, 'command-done:' + f.job.id)).toBeDefined();
+    expect(f.api.pr.merged).toBe(true);
+    expect(f.api.comments.filter((c) => visibleComment(c.body).includes('/commit/merge123'))).toHaveLength(1);
+  });
   it('retries a failed poll enqueue after command-done without resubmitting', async () => {
     const f = await request();
     (f.env.TASKS.send as any).mockRejectedValueOnce(new Error('Queue offline'));

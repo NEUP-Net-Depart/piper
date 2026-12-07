@@ -135,6 +135,7 @@ export async function prState(gh: GitHub, pr: PR): Promise<PRState> {
         break;
       case 'tag':
         state.metadata.tag = c.value;
+        state.metadata.tagActor = command.actor;
         break;
       case 'reviewers-count':
         state.metadata.requiredReviews = c.value;

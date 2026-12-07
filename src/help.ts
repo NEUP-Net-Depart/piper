@@ -2,7 +2,8 @@ import { Denied } from './types';
 
 const usage =
   '在 PR 的 Conversation（对话）中新建评论，单独一行输入命令。每条评论只发一个命令；不要加反引号、缩进或引用。修改旧评论不会执行命令。';
-const maintainer = '维护者指具有仓库 write、maintain 或 admin 权限的人。';
+const maintainer =
+  '此处维护者指具有 Piper 协作管理权限及仓库 write、maintain 或 admin 权限的人。生产发布另按其权限规则执行。';
 const topics: Record<string, { summary: string; syntax: string[]; detail: string }> = {
   help: {
     summary: '查看帮助，任何可评论用户都能使用。',
@@ -13,13 +14,13 @@ const topics: Record<string, { summary: string; syntax: string[]; detail: string
     summary: '将当前 PR 合并到目标分支。作者或维护者可执行。',
     syntax: ['/integrate', '/integrate auto', '/integrate cancel', '/integrate manual'],
     detail:
-      '普通 PR 使用 Squash：把这次 PR 的修改合成一个提交。\n\n- /integrate：立即尝试一次。作者无需仓库写权限；条件未满足时不会排队，完成检查后须重新发送。\n- /integrate auto：等待当前提交的条件满足后自动合并，发令者必须有仓库写权限。\n- /integrate cancel：取消通过命令登记的自动请求；/integrate manual 是同义命令，不会立即合并。\n\n先确认协作状态中的 CI（自动检查）、人工批准和分支规则已满足，再检查集成提示中的最终提交信息。推送新提交会使旧请求和旧批准失效。取消命令请求不会关闭维护者在 .piper.yml 中配置的 merge.auto，也不会撤回 GitHub 已受理的请求。GitHub 受理后会异步更新本条命令回复，无需重复发送。Stack 只逐个集成：先合并下层 PR，等待 GitHub 更新上层分支后重新检查和审查。发布用法见 /help release。',
+      '普通 PR 使用 Squash：把这次 PR 的修改合成一个提交。\n\n- /integrate：立即尝试一次。作者无需仓库写权限；条件未满足时不会排队，完成检查后须重新发送。\n- /integrate auto：等待当前提交的条件满足后自动合并，发令者必须有 Piper 协作管理权限及仓库写权限。\n- /integrate cancel：取消通过命令登记的自动请求；/integrate manual 是同义命令，不会立即合并。\n\n先确认协作状态中的 CI（自动检查）、人工批准和分支规则已满足，再检查集成提示中的最终提交信息。推送新提交会使旧请求和旧批准失效。取消命令请求不会关闭维护者在 .piper.yml 中配置的 merge.auto，也不会撤回 GitHub 已受理的请求。GitHub 受理后会异步更新本条命令回复，无需重复发送。Stack 只逐个集成：先合并下层 PR，等待 GitHub 更新上层分支后重新检查和审查。发布用法见 /help release。',
   },
   reviewers: {
     summary: '查看审查安排；维护者可邀请或更换审查者。',
     syntax: ['/reviewers', '/reviewers add login', '/reviewers handoff old new', '/reviewers 2'],
     detail:
-      '将 login、old、new 替换为 GitHub 用户名（不带 @）。/reviewers 无需写权限；其余操作需要维护者权限。数字设置所需批准人数，范围为仓库及模块最低要求至 10。\n\n收到审查请求后，打开 Files changed → Review changes，选择 Approve（批准）或 Request changes（要求修改）。普通评论和 /reviewers add 都不算批准。有效批准须来自有写权限的非作者、非 Bot 审查者，并覆盖当前提交。handoff 会先邀请新审查者，再撤销旧请求。',
+      '将 login、old、new 替换为 GitHub 用户名（不带 @）。/reviewers 无需写权限；其余操作需要 Piper 协作管理权限和仓库写权限。数字设置所需批准人数，范围为仓库及领域最低要求至 10。\n\n收到审查请求后，打开 Files changed → Review changes，选择 Approve（批准）或 Request changes（要求修改）。普通评论和 /reviewers add 都不算批准。有效批准须来自有写权限的非作者、非 Bot 审查者，具备对应领域资格，并覆盖当前提交。邀请无对应资格者的批准仅供参考。有写权限的非作者提交的有效修改请求仍会阻止集成。handoff 会先邀请新审查者，再撤销旧请求，且不能丢失必要审查任务。',
   },
   summary: {
     summary: '作者或维护者设置合并提交的正文。',

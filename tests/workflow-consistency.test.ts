@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GitHub } from '../src/github';
 import { parseConfig } from '../src/config';
-import { gate, reconcilePR, refreshPR, rotate, assign, checks } from '../src/pulls';
+import { gate, reconcilePR, refreshPR, checks } from '../src/pulls';
+import { rotate, assign } from '../src/reviews';
 import { processJob } from '../src/worker';
 import { prState, visibleComment } from '../src/records';
 import { READY_MARKER, PROGRESS_START } from '../src/status';
@@ -88,9 +89,9 @@ describe('review responsibility and permissions', () => {
     api.pr.requested_reviewers = [{ login: 'carol' }];
     await refreshPR(gh, 1);
     const first = body(api).split('<details>')[0]!;
-    expect(first).toContain('**审查者** [carol]');
+    expect(first).toContain('等待审查：[carol]');
     expect(first).not.toContain('[bob]');
-    expect(body(api)).toContain('该历史批准不代表当前审查任务');
+    expect(body(api)).toContain('bob 的批准对应旧提交');
   });
 
   it('removes the auto label and renders recovery when the request actor loses write access', async () => {
@@ -107,14 +108,16 @@ describe('review responsibility and permissions', () => {
     expect(api.pr.merged).toBe(false);
     expect(api.pr.labels.map((l) => l.name)).not.toContain('auto');
     for (const marker of [PROGRESS_START, READY_MARKER]) {
-      expect(body(api, marker)).toContain('请求人已无仓库写权限');
+      expect(body(api, marker)).toContain('请求人已无 Piper 协作管理权限或仓库写权限');
       expect(body(api, marker)).not.toContain('已开启自动集成');
     }
     expect((await prState(gh, api.pr)).integrate_actor).toBe('alice');
   });
 
   it('can reuse a historical reviewer after cooldown, but not a recently removed one', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob, carol]');
+    const { gh, api } = await fixture(
+      'reviewers:\n  people: [{login: bob, domains: ["*"]}, {login: carol, domains: ["*"]}]',
+    );
     api.reviews = [];
     api.pr.requested_reviewers = [{ login: 'carol' }];
     api.timeline = [
@@ -145,7 +148,7 @@ describe('review responsibility and permissions', () => {
   });
 
   it('can fill an empty queue with a cooled-down historical reviewer', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob]');
+    const { gh, api } = await fixture('reviewers:\n  people: [{login: bob, domains: ["*"]}]');
     api.reviews = [];
     api.timeline = [
       {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { GitHub } from '../src/github';
 import { addressUser } from '../src/mentions';
-import { notifyPR, reconcilePR, rotate, welcome } from '../src/pulls';
+import { notifyPR, reconcilePR, welcome } from '../src/pulls';
+import { rotate } from '../src/reviews';
 import { STATUS_MARKER, visibleComment } from '../src/records';
 import { READY_MARKER } from '../src/status';
 import { sha256, type Job } from '../src/types';
@@ -44,15 +45,12 @@ async function commandJob(api: FakeGitHub, body: string, actor = 'alice'): Promi
 
 describe('targeted mentions', () => {
   it('only addresses the author once ready while keeping pending status and reviewer lists quiet', async () => {
-    const { gh, api } = await fixture(
-      'reviewers:\n  count: 0\nlabels:\n  - name: area/test\n    files: ["src/**"]\n    reviewers: [bob, carol]',
-    );
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.reviews = [];
     api.pr.requested_reviewers = [{ login: 'bob' }];
     await reconcilePR(gh, 1);
     await notifyPR(gh, 1);
     expect(api.pr.body).toContain('[bob](https://github.com/bob)');
-    expect(api.pr.body).toContain('[carol](https://github.com/carol)');
     expect(mentions(api.pr.body!)).toEqual([]);
     expect(bots(api).some((c) => c.body.startsWith(READY_MARKER))).toBe(false);
     const writes = api.writes().length;
@@ -144,7 +142,7 @@ describe('targeted mentions', () => {
   });
 
   it.each([25, 49])('deduplicates the targeted review reminder at %i hours', async (hours) => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob]');
+    const { gh, api } = await fixture('reviewers:\n  people: [{login: bob, domains: ["*"]}]');
     api.reviews = [];
     api.pr.requested_reviewers = [{ login: 'bob' }];
     api.timeline = [

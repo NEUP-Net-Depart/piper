@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { parseConfig } from '../src/config';
 import { executeCommand, parseCommand } from '../src/commands';
 import { GitHub } from '../src/github';
-import { reviewPolicy } from '../src/labels';
 import { gate, reconcilePR, refreshLabels, notifyPR } from '../src/pulls';
 import { processJob } from '../src/worker';
 import { prState, STATUS_MARKER, visibleComment } from '../src/records';
@@ -23,17 +22,14 @@ async function command(gh: GitHub, api: FakeGitHub, id: number, body: string) {
   return executeCommand(next, 1, 'alice', parseCommand(body)!, true);
 }
 const configured = `labels:
-  - name: area/booking
+  - name: infrastructure
     files: ['src/booking/**']
-    reviewers: [carol]
-    reviewerCount: 1
-    minApprovals: 2
-    highRisk: true
 reviewers:
-  pool: [bob]
-  count: 0`;
+  autoAssign: false
+merge:
+  highRiskFiles: ['src/booking/**']`;
 
-describe('repository module and workflow labels', () => {
+describe('repository and workflow labels', () => {
   it('ignores retired sponsor records, keeps metadata recoverable and removes its previously owned label', async () => {
     const { gh, api } = await fixture();
     await gh.record(1, 'command-state:retired', {
@@ -65,12 +61,12 @@ describe('repository module and workflow labels', () => {
     api.files = [{ filename: 'src/new/file.ts', previous_filename: 'src/booking/file.ts' }];
     await synchronize(gh, api);
     expect(api.pr.labels).toEqual(
-      expect.arrayContaining([{ name: 'area/booking' }, { name: 'rfr' }, { name: 'human-label' }]),
+      expect.arrayContaining([{ name: 'infrastructure' }, { name: 'ready' }, { name: 'human-label' }]),
     );
-    expect(api.repoLabels.some((l) => l.name === 'area/booking')).toBe(true);
+    expect(api.repoLabels.some((l) => l.name === 'infrastructure')).toBe(true);
     api.files = [{ filename: 'src/other/file.ts' }];
     await synchronize(gh, api);
-    expect(api.pr.labels).not.toContainEqual({ name: 'area/booking' });
+    expect(api.pr.labels).not.toContainEqual({ name: 'infrastructure' });
     expect(api.pr.labels).toContainEqual({ name: 'human-label' });
   });
 
@@ -78,42 +74,42 @@ describe('repository module and workflow labels', () => {
     const { gh, api } = await fixture(configured);
     api.files = [{ filename: 'src/booking/app.ts' }];
     await synchronize(gh, api);
-    await command(gh, api, 1, '/label remove area/booking');
+    await command(gh, api, 1, '/label remove infrastructure');
     await synchronize(gh, api);
-    expect(api.pr.labels).not.toContainEqual({ name: 'area/booking' });
+    expect(api.pr.labels).not.toContainEqual({ name: 'infrastructure' });
     expect((await gate(gh, api.pr)).highRisk).toBe(true);
-    expect((await gate(gh, api.pr)).ready).toBe(false);
-    await command(gh, api, 2, '/label auto area/booking');
+    expect((await gate(gh, api.pr)).ready).toBe(true);
+    await command(gh, api, 2, '/label auto infrastructure');
     await synchronize(gh, api);
-    expect(api.pr.labels).toContainEqual({ name: 'area/booking' });
-    await command(gh, api, 3, '/label add area/booking');
+    expect(api.pr.labels).toContainEqual({ name: 'infrastructure' });
+    await command(gh, api, 3, '/label add infrastructure');
     api.files = [];
     await synchronize(gh, api);
-    expect(api.pr.labels).toContainEqual({ name: 'area/booking' });
+    expect(api.pr.labels).toContainEqual({ name: 'infrastructure' });
   });
 
   it('honors human GitHub UI overrides and permits a later auto command to reset them', async () => {
     const { gh, api } = await fixture(configured);
     api.files = [{ filename: 'src/booking/app.ts' }];
     await synchronize(gh, api);
-    api.pr.labels = api.pr.labels.filter((l) => l.name !== 'area/booking');
+    api.pr.labels = api.pr.labels.filter((l) => l.name !== 'infrastructure');
     api.timeline.push({
       event: 'unlabeled',
-      label: { name: 'area/booking' },
+      label: { name: 'infrastructure' },
       actor: { login: 'alice', type: 'User' },
       created_at: '2026-01-01T00:00:00Z',
     });
     await synchronize(gh, api);
-    expect(api.pr.labels).not.toContainEqual({ name: 'area/booking' });
-    await command(gh, api, 1, '/label auto area/booking');
+    expect(api.pr.labels).not.toContainEqual({ name: 'infrastructure' });
+    await command(gh, api, 1, '/label auto infrastructure');
     await synchronize(gh, api);
-    expect(api.pr.labels).toContainEqual({ name: 'area/booking' });
+    expect(api.pr.labels).toContainEqual({ name: 'infrastructure' });
   });
 
   it('updates ready, auto and integrated labels through draft, new head, merge and closure', async () => {
     const { gh, api } = await fixture();
     await synchronize(gh, api);
-    expect(api.pr.labels.map((l) => l.name)).toEqual(expect.arrayContaining(['rfr', 'ready']));
+    expect(api.pr.labels.map((l) => l.name)).toEqual(['ready']);
     api.runs[0].status = 'in_progress';
     await command(gh, api, 1, '/integrate auto');
     await synchronize(gh, api);
@@ -134,19 +130,38 @@ describe('repository module and workflow labels', () => {
     expect(api.pr.labels).toEqual([]);
   });
 
-  it('routes module reviews and uses the highest matching approval requirement', async () => {
-    const { gh, api } = await fixture(configured);
-    api.files = [{ filename: 'src/booking/app.ts' }];
-    api.reviews = [];
-    await reconcilePR(gh, 1);
-    expect(api.pr.requested_reviewers).toEqual([{ login: 'carol' }]);
-    const status = api.pr.body;
-    expect(status).toContain('文件 src/booking/app.ts');
-    expect(status).toContain('至少 2 位批准者');
-    expect(reviewPolicy(gh.config!, api.pr, api.files).minimum).toBe(2);
-    await expect(command(gh, api, 1, '/reviewers 1')).rejects.toThrow('不能低于');
-    await command(gh, api, 2, '/reviewers 3');
-    expect((await gate(gh, api.pr)).reasons.join('\n')).toContain('3 位');
+  it('removes the old phase before the replacement even when GitHub loses the deletion response', async () => {
+    const { gh, api } = await fixture();
+    api.pr.labels = [{ name: 'rfr' }];
+    const original = api.request.bind(api);
+    let interrupted = false;
+    api.request = async (route, args) => {
+      const response = await original(route, args);
+      if (!interrupted && route.startsWith('DELETE ') && args.name === 'rfr') {
+        interrupted = true;
+        throw new Error('Deletion response lost');
+      }
+      return response;
+    };
+    await expect(synchronize(gh, api)).rejects.toThrow('Deletion response lost');
+    expect(api.pr.labels).toEqual([]);
+    await synchronize(gh, api);
+    expect(api.pr.labels).toEqual([{ name: 'ready' }]);
+    expect(api.writes().filter((c) => c.route.startsWith('DELETE ') && c.args.name === 'rfr')).toHaveLength(1);
+  });
+
+  it('preserves closed historical content labels and never deletes label definitions', async () => {
+    const { gh, api } = await fixture();
+    await gh.record(1, 'labels-owned:old', ['area/ci', 'rfr']);
+    api.pr.state = 'closed';
+    api.pr.labels = [{ name: 'area/ci' }, { name: 'rfr' }];
+    await synchronize(gh, api);
+    expect(api.pr.labels).toEqual([{ name: 'area/ci' }]);
+    expect(api.writes().filter((c) => c.route.startsWith('DELETE ') && c.args.name === 'area/ci')).toHaveLength(0);
+  });
+
+  it('only lets Piper update phase labels', async () => {
+    const { gh, api } = await fixture();
     await expect(command(gh, api, 3, '/label add ready')).rejects.toThrow('协作阶段');
     expect(() => parseConfig('{}', 'labels: [{name: ready}]')).toThrow('Workflow labels');
   });
@@ -160,7 +175,7 @@ describe('repository module and workflow labels', () => {
     const request = api.request.bind(api);
     api.request = async (route, args) => {
       const response = await request(route, args);
-      if (!lost && route.startsWith('DELETE ') && args.name === 'area/booking') {
+      if (!lost && route.startsWith('DELETE ') && args.name === 'infrastructure') {
         lost = true;
         throw new Error('Lost deletion response');
       }
@@ -168,8 +183,10 @@ describe('repository module and workflow labels', () => {
     };
     await expect(synchronize(gh, api)).rejects.toThrow('Lost deletion');
     await synchronize(gh, api);
-    expect(api.pr.labels).not.toContainEqual({ name: 'area/booking' });
-    expect(api.writes().filter((c) => c.route.startsWith('DELETE ') && c.args.name === 'area/booking')).toHaveLength(1);
+    expect(api.pr.labels).not.toContainEqual({ name: 'infrastructure' });
+    expect(api.writes().filter((c) => c.route.startsWith('DELETE ') && c.args.name === 'infrastructure')).toHaveLength(
+      1,
+    );
   });
 
   it('keeps label tasks within the request budget', async () => {
@@ -191,19 +208,6 @@ describe('repository module and workflow labels', () => {
     expect(api.calls.length).toBeLessThanOrEqual(47);
   });
 
-  it('keeps multiple module requirements at their maximum and unions reviewer pools', async () => {
-    const { gh, api } = await fixture(configured + '\n  ');
-    gh.config!.labels.push({
-      ...gh.config!.labels[0]!,
-      name: 'area/other',
-      files: ['src/other/**'],
-      reviewers: ['bob'],
-      minApprovals: 3,
-    });
-    const policy = reviewPolicy(gh.config!, api.pr, [{ filename: 'src/booking/a.ts' }, { filename: 'src/other/b.ts' }]);
-    expect(policy.minimum).toBe(3);
-    expect(policy.pool.sort()).toEqual(['bob', 'carol']);
-  });
   it('treats a rule assigning a risk label as high risk before asynchronous labels are written', async () => {
     const { gh, api } = await fixture('labels:\n  - name: security\n    files: ["src/auth/**"]');
     api.files = [{ filename: 'src/auth/login.ts' }];

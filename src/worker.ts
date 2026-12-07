@@ -1,7 +1,8 @@
-import { allowed, parseConfig } from './config';
+import { allowed } from './config';
 import { commandResult, executeCommand, parseCommand } from './commands';
 import { GitHub, appApi, installationApi, stopped, type Requester } from './github';
-import { getPR, reconcilePR, refreshPR, welcome } from './pulls';
+import { getPR } from './pr-data';
+import { integrate, reconcilePR, refreshPR, welcome } from './pulls';
 import { listReleases, requestRelease, syncRelease } from './releases';
 import { Denied, names, sha256, type Env, type Job, type PR } from './types';
 import { addressUser } from './mentions';
@@ -60,16 +61,28 @@ async function dispatch(gh: GitHub, job: Job) {
     const command = parseCommand(current.body);
     if (!command) return;
     gh.commandName = command.name;
-    const issue = await gh.read('GET /repos/{owner}/{repo}/issues/{issue_number}', { issue_number: job.number });
+    // Only a verified PR command can enqueue this phase. executeCommand still reads the live PR.
+    const isPR =
+      job.phase === 'integrate' ||
+      !!(await gh.read('GET /repos/{owner}/{repo}/issues/{issue_number}', { issue_number: job.number })).pull_request;
     if (!completed) {
-      if (issue.pull_request) await gh.ensureStatus(job.number!);
+      if (isPR) await gh.ensureStatus(job.number!);
       const deferIntegration =
         !gh.dryRun &&
         gh.config!.stack.enabled &&
         command.name === 'integrate' &&
         ['', 'auto'].includes(command.args) &&
         job.phase !== 'integrate';
-      await executeCommand(gh, job.number!, current.user.login, command, !!issue.pull_request, deferIntegration);
+      gh.commandReceiptPending = true;
+      await executeCommand(
+        gh,
+        job.number!,
+        current.user.login,
+        command,
+        isPR,
+        deferIntegration,
+        job.phase === 'integrate',
+      );
       if (deferIntegration) {
         // Registration and Stack validation need separate invocation budgets. Keep
         // the verified command identity so redelivery and the continuation dedupe.
@@ -86,7 +99,7 @@ async function dispatch(gh: GitHub, job: Job) {
     // Enqueue after the receipt, including on retry after a lost Queue acknowledgement.
     if (
       !gh.dryRun &&
-      issue.pull_request &&
+      isPR &&
       command.name !== 'help' &&
       !(command.name === 'release' && command.args === 'status') &&
       !(command.name === 'reviewers' && !command.args)
@@ -98,8 +111,21 @@ async function dispatch(gh: GitHub, job: Job) {
   } else if (job.kind === 'welcome') {
     const issue = await gh.read('GET /repos/{owner}/{repo}/issues/{issue_number}', { issue_number: job.number });
     if (!issue.pull_request) await welcome(gh, job.number!, issue.user, 'issue');
+  } else if (job.kind === 'reconcile' && job.phase === 'integrate') {
+    // Re-read the request and gates without repeating reviewer assignment and rendering.
+    if (job.head) await integrate(gh, job.number!, null, job.head);
+    if (!gh.dryRun) await refresh();
   } else if (['reconcile', 'status', 'labels', 'notice'].includes(job.kind)) {
-    const more = job.kind === 'reconcile' ? await reconcilePR(gh, job.number!, true) : await refreshPR(gh, job.number!);
+    const deferIntegration =
+      !gh.dryRun && gh.config!.stack.enabled
+        ? async (head: string) => {
+            await gh.env.TASKS.send({ ...job, head, phase: 'integrate', checkName: undefined } satisfies Job);
+          }
+        : undefined;
+    const more =
+      job.kind === 'reconcile'
+        ? await reconcilePR(gh, job.number!, true, deferIntegration)
+        : await refreshPR(gh, job.number!);
     if (more && !gh.dryRun) await refresh();
     if (gh.config!.release.enabled) {
       const pr = await getPR(gh, job.number!);
@@ -179,25 +205,21 @@ export async function processJob(env: Env, job: Job, api?: Requester): Promise<'
     // Cron allowlists are lowercased; render the same links for webhook jobs.
     gh = new GitHub(env, job.repo.toLowerCase(), job.id, api ?? installationApi(env, job.installation));
     gh.useReadCache();
-    const repo = await gh.read('GET /repos/{owner}/{repo}');
-    if (repo.full_name.toLowerCase() !== job.repo.toLowerCase()) throw new Denied('Repository identity changed');
-    const file = await gh.content('.piper.yml', repo.default_branch);
-    gh.config = parseConfig(env.ORG_DEFAULTS, file.text);
-    if (!gh.config.enabled) {
+    const configSource = await gh.loadConfig();
+    if (!gh.config!.enabled) {
       gh.audit('job', 'disabled');
       return 'ack';
     }
     if (
       job.checkName &&
-      !gh.config.merge.requiredChecks.includes(job.checkName) &&
-      !gh.config.release.requiredChecks.includes(job.checkName)
+      !gh.config!.merge.requiredChecks.includes(job.checkName) &&
+      !gh.config!.release.requiredChecks.includes(job.checkName)
     ) {
       gh.audit('job', 'irrelevant-check');
       return 'ack';
     }
     gh.audit('configuration', 'loaded', {
-      ref: repo.default_branch,
-      sha: file.sha,
+      ...configSource,
       defaultsHash: await sha256(env.ORG_DEFAULTS),
     });
     await dispatch(gh, job);

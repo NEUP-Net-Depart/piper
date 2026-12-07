@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { GitHub } from '../src/github';
 import { executeCommand, parseCommand } from '../src/commands';
-import { assign, getPR, reconcilePR, rotate } from '../src/pulls';
+import { getPR } from '../src/pr-data';
+import { reconcilePR } from '../src/pulls';
+import { assign, rotate } from '../src/reviews';
 import { prState } from '../src/records';
 import { backport } from '../src/backport';
 import { processJob, tick } from '../src/worker';
@@ -35,7 +37,9 @@ const mergeRoute = 'PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge-async';
 
 describe('review recovery from native plans and timelines', () => {
   it('does not request again after a lost response and a review submitted before retry', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob,carol]\n  count: 1');
+    const { gh, api } = await fixture(
+      'reviewers:\n  people: [{login: bob, domains: ["*"]}, {login: carol, domains: ["*"]}]',
+    );
     api.reviews = [];
     loseResponse(api, reviewerPost);
     await expect(assign(gh, api.pr)).rejects.toThrow('Response lost');
@@ -46,7 +50,9 @@ describe('review recovery from native plans and timelines', () => {
     expect(api.pr.requested_reviewers).toEqual([]);
   });
   it('finishes a partial rotation with the planned replacement after a lost request response', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [bob,carol]\n  count: 1');
+    const { gh, api } = await fixture(
+      'reviewers:\n  people: [{login: bob, domains: ["*"]}, {login: carol, domains: ["*"]}]',
+    );
     api.reviews = [];
     api.pr.requested_reviewers = [{ login: 'bob' }];
     api.timeline = [
@@ -293,7 +299,7 @@ describe('Free plan request budget', () => {
   it('welcomes, labels, assigns and summarizes a PR within the invocation budget', async () => {
     const { env, api } = await fixture('');
     api.config =
-      'enabled: true\ndryRun: false\nreviewers:\n  pool: [bob,carol]\n  count: 1\nlabels:\n  - name: bug\n    titlePrefixes: ["fix:"]\nrelease:\n  enabled: true';
+      'enabled: true\ndryRun: false\nreviewers:\n  people: [{login: bob, domains: ["*"]}, {login: carol, domains: ["*"]}]\nlabels:\n  - name: bug\n    titleTypes: [fix]\nrelease:\n  enabled: true';
     api.reviews = [];
     const job: Job = {
       id: 'budget-open',

@@ -24,7 +24,7 @@ async function command(gh: GitHub, api: FakeGitHub, id: number, text: string, is
 
 describe('actionable collaboration guidance', () => {
   it('keeps waiting conditions separate from work the author can do now', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.pr.requested_reviewers = [{ login: 'bob' }];
     api.reviews = [];
     api.runs[0].status = 'in_progress';
@@ -33,7 +33,7 @@ describe('actionable collaboration guidance', () => {
     await notifyPR(gh, 1);
     const waiting = body(api, PROGRESS_START).split('<details>')[0]!;
     expect(waiting).toContain('作者暂时无需操作');
-    expect(waiting).toContain('**审查者** [bob]');
+    expect(waiting).toContain('等待审查：[bob]');
     expect(waiting).not.toContain('#### 需要处理');
     expect(waiting).not.toContain('/integrate');
     expect(api.comments.some((c) => c.body.startsWith(READY_MARKER))).toBe(false);
@@ -44,11 +44,13 @@ describe('actionable collaboration guidance', () => {
     const failed = body(api, PROGRESS_START).split('<details>')[0]!;
     expect(failed).not.toContain('作者暂时无需操作');
     expect(failed).toContain('**作者**：打开 Checks');
-    expect(failed.indexOf('#### 需要处理')).toBeLessThan(failed.indexOf('#### 等待处理'));
+    expect(failed.indexOf('**作者**：打开 Checks')).toBeLessThan(failed.indexOf('等待审查：[bob]'));
+    for (const heading of ['#### 需要处理', '#### 等待处理', '#### 等待系统检查'])
+      expect(failed).not.toContain(heading);
   });
 
   it('keeps stale approval history separate from current review assignments', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.pr.head.sha = 'newsha';
     api.runs[0].head_sha = 'newsha';
     await reconcilePR(gh, 1);
@@ -59,7 +61,7 @@ describe('actionable collaboration guidance', () => {
   });
 
   it.each(['ci', 'review', 'unknown'])('keeps blocked merge gates closed and diagnoses %s', async (cause) => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.pr.mergeable_state = 'blocked';
     if (cause === 'ci') api.runs[0].status = 'in_progress';
     if (cause === 'review') {
@@ -69,18 +71,18 @@ describe('actionable collaboration guidance', () => {
     const result = await gate(gh, api.pr);
     expect(result.ready).toBe(false);
     expect(result.reasons).toContain('GitHub 合并状态：blocked');
-    const branch = result.progress.find((p) => p.name === 'GitHub 分支规则')!;
+    const branch = result.progress.find((p) => p.name === 'GitHub 合并条件')!;
     expect(branch.owner).toBe(cause === 'unknown' ? '维护者' : undefined);
     await summarize(gh, api.pr, await prState(gh, api.pr), result);
     const visible = body(api, PROGRESS_START).split('<details>')[0]!;
     if (cause !== 'unknown') {
       expect(visible).not.toContain('按提示补齐分支保护要求');
-      expect(visible).toContain('- [ ] GitHub 分支规则');
+      expect(visible).toContain('- [ ] GitHub 合并条件');
     } else expect(visible).toContain('按提示补齐分支保护要求');
   });
 
   it.each(['dirty', 'behind'])('assigns %s recovery to the author without opening the gate', async (mergeState) => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.pr.mergeable_state = mergeState;
     api.pr.mergeable = mergeState !== 'dirty';
     const result = await gate(gh, api.pr);
@@ -91,7 +93,7 @@ describe('actionable collaboration guidance', () => {
     expect(visible).toContain('**作者**');
     expect(visible).not.toContain('**维护者**');
     expect(visible).not.toContain('/integrate');
-    expect(visible.match(/^- \*\*作者\*\*/gm)).toHaveLength(1);
+    expect(visible.match(/^ {2}- \*\*作者\*\*/gm)).toHaveLength(1);
     expect(visible).toContain(mergeState === 'dirty' ? '解决冲突后推送' : '最新代码同步到当前分支并推送');
     expect(api.pr.merged).toBe(false);
   });
@@ -106,16 +108,11 @@ describe('actionable collaboration guidance', () => {
     }));
     api.permissions.robot = 'write';
     const result = await gate(gh, api.pr);
-    expect(result.outdatedReviewers).toEqual(['bob']);
     await summarize(gh, api.pr, await prState(gh, api.pr), result);
     const visible = body(api, PROGRESS_START).split('<details>')[0]!;
     expect(visible).not.toContain('**审查者** [bob]');
     for (const login of ['alice', 'mallory', 'robot']) expect(visible).not.toContain(`[${login}]`);
-    const reapprove = body(api, PROGRESS_START)
-      .split('\n')
-      .filter((line) => line.includes('该历史批准不代表当前审查任务'));
-    expect(reapprove).toHaveLength(1);
-    expect(reapprove[0]).toContain('[bob]');
+    expect(visible).toContain('bob 的批准对应旧提交');
   });
 
   it.each([0, 299, 300, 600])('waits for CI startup for five minutes, age %s seconds', async (seconds) => {
@@ -178,7 +175,7 @@ describe('actionable collaboration guidance', () => {
   });
 
   it('puts owners and recovery actions before details and stops asking for a reviewer once approved', async () => {
-    const { gh, api } = await fixture('reviewers:\n  count: 0');
+    const { gh, api } = await fixture('reviewers:\n  autoAssign: false');
     api.reviews = [];
     api.runs[0].conclusion = 'failure';
     await reconcilePR(gh, 1);
@@ -189,7 +186,7 @@ describe('actionable collaboration guidance', () => {
     expect(visible).toContain('**维护者**：当前没有待处理的审查请求');
     expect(visible).toContain('/reviewers add 用户名');
     expect(visible).not.toContain('/integrate');
-    expect(initial.indexOf('需要处理')).toBeLessThan(initial.indexOf('检查进度'));
+    expect(initial.indexOf('检查进度')).toBeLessThan(initial.indexOf('当前没有待处理的审查请求'));
     api.runs[0].conclusion = 'success';
     api.reviews = [{ id: 1, user: { login: 'bob', type: 'User' }, state: 'APPROVED', commit_id: api.pr.head.sha }];
     await reconcilePR(cold(gh, api), 1);

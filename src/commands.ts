@@ -1,8 +1,10 @@
 import { releaseMaintainer } from './release-policy';
 import { backport } from './backport';
 import { GitHub } from './github';
-import { assign, filesFor, gate, getPR, integrate, removeReviewer, tagPR } from './pulls';
-import { assertManualLabel, reviewPolicy } from './labels';
+import { gate, integrate, tagPR } from './pulls';
+import { filesFor, getPR } from './pr-data';
+import { assessReviews, handoffReviewer, inviteReviewers } from './reviews';
+import { assertManualLabel } from './labels';
 import { listReleases, prepareRelease, publishRelease, releaseStatusMessage } from './releases';
 import { prState, type CommandState } from './records';
 import { Denied, safeText, type Identity } from './types';
@@ -108,15 +110,16 @@ export async function executeCommand(
   command: Command,
   isPR: boolean,
   deferIntegration = false,
+  continuingIntegration = false,
 ) {
   gh.actor = actor;
   const { name, args } = command;
   gh.commandName = name;
   gh.commandResult = undefined;
   const reply = (text: string) => gh.reply(number, text, actor);
-  const requireMaintainer = async () => {
-    if (!(await gh.maintainer(actor)))
-      throw new Denied(`该命令需要仓库 write / maintain / admin 权限。请维护者执行；可发送 /help ${name} 查看用法。`);
+  const requireManager = async () => {
+    if (!(await gh.canManage(actor)))
+      throw new Denied(`该命令需要 Piper 协作管理权限和仓库写权限。请维护者执行；可发送 /help ${name} 查看用法。`);
   };
   const pinHead = async (head: string) => {
     if (gh.dryRun) return;
@@ -157,9 +160,9 @@ export async function executeCommand(
   if (!isPR) throw new Denied(`命令 /${name} 只能用于 PR 对话。请在正确的位置新建评论，发送 /help 查看命令。`);
   const pr = await getPR(gh, number);
   const metadata = (await prState(gh, pr)).metadata;
-  const authorOrMaintainer = async () => {
-    if (actor.toLowerCase() !== pr.user.login.toLowerCase() && !(await gh.maintainer(actor)))
-      throw new Denied('该命令需要 PR 作者或仓库维护者执行。维护者须具有 write、maintain 或 admin 权限。');
+  const authorOrManager = async () => {
+    if (actor.toLowerCase() !== pr.user.login.toLowerCase() && !(await gh.canManage(actor)))
+      throw new Denied('该命令需要 PR 作者或仓库维护者执行。维护者须具有 Piper 协作管理权限和仓库写权限。');
   };
   const save = async (change: CommandState['change']) => {
     if (!gh.commandOrder) throw new Denied('Missing verified command comment ID');
@@ -172,12 +175,12 @@ export async function executeCommand(
   };
   switch (name) {
     case 'integrate': {
-      await authorOrMaintainer();
+      await authorOrManager();
       if (args && !['auto', 'manual', 'cancel'].includes(args))
         throw new Denied(
           '立即合并用 /integrate；等待条件满足后合并用 /integrate auto；取消自动请求用 /integrate cancel。发送 /help integrate 查看权限和示例。',
         );
-      if (args === 'auto') await requireMaintainer();
+      if (args === 'auto') await requireManager();
       if (pr.state !== 'open' && !pr.merged)
         throw new Denied('PR 已关闭且未合并。需要继续时请先重新打开 PR，完成最新提交的检查和审查，再发送命令。');
       await gh.guard();
@@ -196,10 +199,12 @@ export async function executeCommand(
         return;
       }
       await save({ kind: 'integrate', cancelled: false, mode: args === 'auto' ? 'auto' : 'manual' });
-      await reply('命令已接收，正在核验当前提交、CI、人工批准与 Stack 依赖。');
+      const checking = '命令已接收，正在核验当前提交、CI、人工批准与 Stack 依赖。';
+      if (continuingIntegration) gh.commandResult = checking;
+      else await reply(checking);
       if (deferIntegration) return;
       const intent = await prState(gh, pr);
-      if (gh.dryRun || (intent.integrate_head === pr.head.sha && intent.integrate_actor === actor))
+      if (gh.dryRun || (intent.integrate_head === pr.head.sha && intent.integrate_job === gh.job))
         await integrate(gh, number, actor, pr.head.sha);
       return;
     }
@@ -216,7 +221,14 @@ export async function executeCommand(
               review.detail + '。',
               '',
               `已批准当前提交：${result.reviewers.map(profile).join('、') || '暂无'}。`,
-              `等待审查：${pr.requested_reviewers.map((x) => profile(x.login)).join('、') || '暂无'}。`,
+              ...(result.review?.domains ?? []).map(
+                (domain) =>
+                  `${domain.name}：${domain.approved.map(profile).join('、') || (domain.eligible ? '尚无有效批准' : '无合格审查者，需要人工处理')}。`,
+              ),
+              `等待审查：${result.review?.pending.map(profile).join('、') || '暂无'}。`,
+              ...(result.review?.advisory.length
+                ? [`参考审查：${result.review.advisory.map(profile).join('、')}（不计入必要批准）。`]
+                : []),
               '',
               pr.state !== 'open'
                 ? '此 PR 已结束，无需继续请求审查。'
@@ -224,23 +236,26 @@ export async function executeCommand(
                   ? '作者准备好后，点击 Ready for review 开始正式审查。'
                   : review.ready
                     ? '人工审查已满足。请查看协作状态中的其他检查和下一步操作。'
-                    : `${review.owner}：${safeText(review.action!)}`,
+                    : review.action
+                      ? `${review.owner}：${safeText(review.action)}`
+                      : '',
               '',
               '普通评论不算批准。需要邀请或交接审查者时，发送 `/help reviewers` 查看用法。',
             ].join('\n'),
           );
           return;
         }
-        await requireMaintainer();
+        await requireManager();
         const value = Number(args);
-        const floor = reviewPolicy(gh.config!, pr, await filesFor(gh, number)).minimum;
+        const review = await assessReviews(gh, pr, await filesFor(gh, number));
+        const floor = Math.max(review.minimum, review.maximum);
         if (value < floor || value > 10)
-          throw new Denied(`所需批准人数必须为 ${floor}–10，不能低于仓库或模块要求。请使用 /reviewers 数字。`);
+          throw new Denied(`所需批准人数必须为 ${floor}–10，不能低于仓库或领域要求。请使用 /reviewers 数字。`);
         await save({ kind: 'reviewers-count', value });
-        gh.commandResult = `所需批准人数已设为 ${value}。批准须来自有写权限、非作者、非 Bot 的人工审查者，并覆盖当前提交。`;
+        gh.commandResult = `所需批准人数已设为 ${value}。批准须来自有写权限、非作者、非 Bot 且具备对应领域资格的人工审查者，并覆盖当前提交。`;
         return;
       }
-      await requireMaintainer();
+      await requireManager();
       if (pr.draft || pr.state !== 'open')
         throw new Denied(
           pr.draft
@@ -253,11 +268,12 @@ export async function executeCommand(
           '请使用 GitHub 用户名，不带 @，多人用空格分隔。审查者需要仓库 write、maintain 或 admin 权限。发送 /help reviewers 查看示例。',
         );
       if (action === 'add' && people.length >= 1 && people.length <= 10) {
-        for (const person of people)
-          if (!(await gh.maintainer(person)))
-            throw new Denied('审查者必须使用有效的 GitHub 登录名，并具有仓库 write、maintain 或 admin 权限。');
-        const selected = await assign(gh, pr, [...new Set(people)]);
-        gh.commandResult = `已请求 ${selected.map(profile).join('、')} 审查当前 PR。审查者请在 Files changed → Review changes 中提交批准或修改意见。`;
+        const selected = await inviteReviewers(gh, pr, people);
+        if (selected.length) {
+          const review = await assessReviews(gh, pr, await filesFor(gh, number));
+          const advisory = selected.filter((login) => !review.people.has(login.toLowerCase()));
+          gh.commandResult = `已请求 ${selected.map(profile).join('、')} 审查当前 PR。审查者请在 Files changed → Review changes 中提交批准或修改意见。${advisory.length ? ` ${advisory.map(profile).join('、')} 的审查仅供参考，不计入必要批准。` : ''}`;
+        } else gh.commandResult = '没有新增审查请求。';
       } else if (action === 'handoff' && people.length === 2 && people[0]!.toLowerCase() !== people[1]!.toLowerCase()) {
         const transferKey = `handoff:${gh.job}`;
         const transfer = await gh.getRecord(number, transferKey);
@@ -265,13 +281,10 @@ export async function executeCommand(
           throw new Denied(
             '原审查者不在待审查列表。先用 /reviewers 查看当前请求；若只需新增审查者，使用 /reviewers add 用户名。',
           );
-        if (!(await gh.maintainer(people[1]!))) throw new Denied('新审查者需要仓库写权限');
         await gh.record(number, transferKey, { from: people[0], to: people[1] });
-        const selected = await assign(gh, pr, [people[1]!]);
-        if (selected.length) {
-          await removeReviewer(gh, pr, people[0]!, gh.job);
+        if (await handoffReviewer(gh, pr, people[0]!, people[1]!))
           gh.commandResult = `已将审查请求从 ${profile(people[0]!)} 交接给 ${profile(people[1]!)}。新审查者请在 Files changed → Review changes 中提交批准或修改意见。`;
-        }
+        else gh.commandResult = '没有新增审查请求。';
       } else
         throw new Denied(
           '邀请审查者用 /reviewers add 用户名；交接用 /reviewers handoff 原用户名 新用户名。用户名不带 @。发送 /help reviewers 查看示例。',
@@ -279,7 +292,7 @@ export async function executeCommand(
       return;
     }
     case 'contributor': {
-      await requireMaintainer();
+      await requireManager();
       if (args.startsWith('add ')) {
         const requested = args.slice(4);
         let value: Identity;
@@ -312,14 +325,14 @@ export async function executeCommand(
       return;
     }
     case 'author':
-      await requireMaintainer();
+      await requireManager();
       await save({ kind: 'author', value: identity(args) });
       await reply(
         '原作者归属已更新，将写入 Original-author 和 Co-authored-by。GitHub Squash 的原生 author 字段仍由 GitHub 决定。',
       );
       return;
     case 'summary':
-      await authorOrMaintainer();
+      await authorOrManager();
       if (!args || args.length > 6000 || /^(?:Co-authored-by|Reviewed-by|Original-author):/im.test(args))
         throw new Denied(
           '提交摘要须为 1 至 6000 字符；身份 trailer（Co-authored-by、Reviewed-by 和 Original-author）请使用对应署名或审查流程设置。',
@@ -327,7 +340,7 @@ export async function executeCommand(
       await save({ kind: 'summary', value: args });
       return;
     case 'label': {
-      await requireMaintainer();
+      await requireManager();
       const m = /^(add|remove|auto) ([^\r\n]{1,50})$/.exec(args);
       if (!m)
         throw new Denied(
@@ -352,7 +365,7 @@ export async function executeCommand(
       return;
     }
     case 'tag':
-      await requireMaintainer();
+      await requireManager();
       if (
         !/^[a-zA-Z][\w.-]{0,79}$/.test(args) ||
         /^(?:v\d|release-)/.test(args) ||
@@ -371,7 +384,7 @@ export async function executeCommand(
       }
       return;
     case 'backport': {
-      await requireMaintainer();
+      await requireManager();
       const result = await backport(gh, pr, args);
       await reply(
         result

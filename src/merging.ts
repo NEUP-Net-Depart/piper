@@ -86,6 +86,9 @@ async function feedback(gh: GitHub, number: number, state: MergeState, pr?: PR) 
   const message =
     state.result?.status === 'merged' && pr ? integratedMessage(gh, pr, state.result.sha) : mergeFeedback(state);
   gh.commandResult = message;
+  // The current command writes its receipt and the same feedback together. A delayed
+  // poll or a different command still updates the original reply independently.
+  if (state.intent.replyJob === gh.job && gh.commandReceiptPending && gh.commandName === 'integrate') return;
   if (state.intent.replyJob) await gh.replyFor(number, state.intent.replyJob, message, state.intent.actor);
   else await gh.managedComment(number, '<!-- piper:ready -->', message);
 }
@@ -214,55 +217,58 @@ export async function submitMerge(gh: GitHub, number: number, intent: MergeInten
     await gh.write('integrate:' + intent.key, route, { pull_number: number, ...intent.options }, async () => undefined);
     return false;
   }
-  // Verification has no merge side effect. A transport or runtime failure here
-  // must be retryable even if the invocation cannot write an error receipt.
-  try {
-    await gh.fresh(verify);
-  } catch (e) {
-    gh.audit('merge-preflight', 'failed', { number, message: errorMessage(e) });
-    if (!(e instanceof Denied) && !permanent(e)) throw e;
-    await feedback(gh, number, {
-      intent,
-      result: { status: 'failed', message: errorMessage(e) },
-    });
-    return false;
-  }
-  const state: MergeState = { intent };
-  // Persist before the side effect. A crash between these steps is ambiguous, never permission to resend.
-  await gh.record(number, 'merge-intent:' + intent.key, intent);
-  let response: { status?: number; data: unknown } | null;
-  try {
-    response = await gh.write(
-      'integrate:' + intent.key,
-      route,
-      { pull_number: number, ...intent.options },
-      async () => undefined,
-      (data, status) => ({ data, status }),
-    );
-  } catch (e) {
-    if (statusCode(e) === 409) return acceptResponse(gh, number, state, errorData(e).data, true);
-    if (rateLimited(e))
-      return finish(gh, number, state, {
-        status: 'failed',
-        message: 'GitHub 暂时限流，尚未受理合并请求。请稍后重新发送 /integrate。',
+  // Share the newly validated read phase with the guarded receipt writes.
+  return gh.fresh(async () => {
+    // Verification has no merge side effect. A transport or runtime failure here
+    // must be retryable even if the invocation cannot write an error receipt.
+    try {
+      await verify();
+    } catch (e) {
+      gh.audit('merge-preflight', 'failed', { number, message: errorMessage(e) });
+      if (!(e instanceof Denied) && !permanent(e)) throw e;
+      await feedback(gh, number, {
+        intent,
+        result: { status: 'failed', message: errorMessage(e) },
       });
-    if (e instanceof Denied || permanent(e))
-      return finish(gh, number, state, { status: 'failed', message: errorMessage(e) });
-    gh.audit('merge', 'unconfirmed', { message: e instanceof Error ? e.message : 'Network failure' });
-    gh.mergePolls.set(number, 0);
-    await feedback(gh, number, state);
-    return false;
-  }
-  const body = responseSchema.safeParse(response?.data);
-  if (
-    !body.success ||
-    (response?.status !== 202 && response?.status !== 200) ||
-    (response.status === 202 && body.data.status !== 'pending') ||
-    (response.status === 200 && !['merged', 'enqueued'].includes(body.data.status))
-  ) {
-    return finish(gh, number, state, { status: 'unknown', message: 'GitHub 合并响应的 HTTP 状态或正文无法核实。' });
-  }
-  return acceptResponse(gh, number, state, body.data);
+      return false;
+    }
+    const state: MergeState = { intent };
+    // Persist before the side effect. A crash between these steps is ambiguous, never permission to resend.
+    await gh.record(number, 'merge-intent:' + intent.key, intent);
+    let response: { status?: number; data: unknown } | null;
+    try {
+      response = await gh.write(
+        'integrate:' + intent.key,
+        route,
+        { pull_number: number, ...intent.options },
+        async () => undefined,
+        (data, status) => ({ data, status }),
+      );
+    } catch (e) {
+      if (statusCode(e) === 409) return acceptResponse(gh, number, state, errorData(e).data, true);
+      if (rateLimited(e))
+        return finish(gh, number, state, {
+          status: 'failed',
+          message: 'GitHub 暂时限流，尚未受理合并请求。请稍后重新发送 /integrate。',
+        });
+      if (e instanceof Denied || permanent(e))
+        return finish(gh, number, state, { status: 'failed', message: errorMessage(e) });
+      gh.audit('merge', 'unconfirmed', { message: e instanceof Error ? e.message : 'Network failure' });
+      gh.mergePolls.set(number, 0);
+      await feedback(gh, number, state);
+      return false;
+    }
+    const body = responseSchema.safeParse(response?.data);
+    if (
+      !body.success ||
+      (response?.status !== 202 && response?.status !== 200) ||
+      (response.status === 202 && body.data.status !== 'pending') ||
+      (response.status === 200 && !['merged', 'enqueued'].includes(body.data.status))
+    ) {
+      return finish(gh, number, state, { status: 'unknown', message: 'GitHub 合并响应的 HTTP 状态或正文无法核实。' });
+    }
+    return acceptResponse(gh, number, state, body.data);
+  });
 }
 
 async function pollFailure(gh: GitHub, number: number, state: MergeState, e: unknown, failures: number) {

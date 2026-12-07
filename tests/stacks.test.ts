@@ -576,10 +576,60 @@ describe('restack and merge safety', () => {
       [...new Set(calls.map((c) => c.route))].map((route) => [route, calls.filter((c) => c.route === route).length]),
     );
     expect(result, JSON.stringify({ requests, counts })).toBe('ack');
-    expect(requests).toBeLessThanOrEqual(45); // Leave room for App authentication and Queue operations.
+    expect(requests, JSON.stringify(counts)).toBeLessThanOrEqual(45); // Leave room for App authentication and Queue operations.
     expect(f.api.calls.filter((c) => c.route === merge)).toHaveLength(1);
     expect(f.api.comments.some((c) => c.body.includes('GitHub 已受理'))).toBe(true);
   });
+  it.each(['pending', 'immediate', 'cancelled', 'head', 'title', 'permission'])(
+    'revalidates a separate automatic integration phase within the request budget: %s',
+    async (change) => {
+      const f = context(new StackGitHub([stackedPull(87), stackedPull(88)]));
+      for (const pr of [f.api.pr, ...f.api.prs]) f.api.parents.set(pr.head.sha, ['base123']);
+      f.api.mergeImmediately = change === 'immediate';
+      await f.gh.record(87, 'command-state:auto', {
+        order: 1,
+        actor: 'alice',
+        head: 'sha87',
+        change: { kind: 'integrate', mode: 'auto', cancelled: false },
+      });
+      let requests = 0;
+      const original = f.api.request.bind(f.api);
+      f.api.request = async (route, args) => {
+        if (++requests > 50) throw new Error('Too many subrequests by single Worker invocation.');
+        return original(route, args);
+      };
+      const task = {
+        id: 'approval',
+        repo,
+        installation: 1,
+        kind: 'reconcile',
+        number: 87,
+        time: new Date().toISOString(),
+      } satisfies Job;
+      expect(await processJob(f.env, task, f.api), 'requests: ' + requests).toBe('ack');
+      expect(requests).toBeLessThanOrEqual(45);
+      expect(f.api.calls.filter((c) => c.route === merge)).toHaveLength(0);
+      const next = continuation(f);
+      expect(next).toMatchObject({ kind: 'reconcile', phase: 'integrate', head: 'sha87' });
+      if (change === 'cancelled')
+        await resume(f).record(87, 'command-state:cancel', {
+          order: 2,
+          actor: 'alice',
+          head: 'sha87',
+          change: { kind: 'integrate', cancelled: true },
+        });
+      if (change === 'head') f.api.pr.head.sha = 'later';
+      if (change === 'title') f.api.pr.title = 'fix: no longer valid';
+      if (change === 'permission') f.api.permissions.alice = 'read';
+      requests = 0;
+      const result = await processJob(f.env, next, f.api);
+      expect(result, 'requests: ' + requests).toBe('ack');
+      expect(requests).toBeLessThanOrEqual(45);
+      expect(f.api.calls.filter((c) => c.route === merge)).toHaveLength(
+        ['pending', 'immediate'].includes(change) ? 1 : 0,
+      );
+    },
+  );
   it.each(['head', 'comment', 'permission'])(
     'revalidates the command when %s changes between registration and integration',
     async (change) => {

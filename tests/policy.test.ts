@@ -115,7 +115,7 @@ describe('merge gates and attribution', () => {
     expect(merged.args).toMatchObject({
       sha: 'abc123',
       merge_method: 'squash',
-      commit_title: 'fix: repair booking (#1)',
+      commit_title: '[fix] repair booking (#1)',
     });
     expect(merged.args.commit_message).not.toContain('Co-authored-by: Alice <alice@example.com>');
     expect(merged.args.commit_message).toContain('Reviewed-by: bob');
@@ -133,7 +133,7 @@ describe('merge gates and attribution', () => {
     await expect(integrate(gh, 1, 'alice', 'abc123')).rejects.toThrow('更新');
   });
   it('never auto-merges a high risk PR solely from auto mode', async () => {
-    const { gh, api } = await fixture('merge:\n  auto: true\nreviewers:\n  count: 0');
+    const { gh, api } = await fixture('merge:\n  auto: true\nreviewers:\n  autoAssign: false');
     api.files = [{ filename: 'migrations/change.sql' }];
     await reconcilePR(gh, 1);
     expect(api.writes().some((x) => x.route.endsWith('/merge-async'))).toBe(false);

@@ -15,11 +15,11 @@ Piper 管理发布 PR；业务仓库 Actions 执行生产发布和 Tag。没有�
 
 在业务仓库 Actions → **Request production release** → **Run workflow** 选择默认分支 `dev`。仅 `maintain` / `admin` 用户可以通过入口；即便 write 用户能点击 GitHub 的按钮，工作流和 Piper 的二次授权都会拒绝其发布请求。Piper 验证签名 webhook，再从 GitHub API 读取 workflow run，核对来源仓库、文件路径、默认分支、`workflow_dispatch`、成功状态以及原触发人和重跑人的当前角色。
 
-已有命令入口 `/release prepare` 同样要求 maintain/admin。普通 Piper 命令原有 write/maintain/admin 权限语义保持不变。`/release status` 可查询发布 PR 状态；部署和 Tag 的最终结果在 Actions 查看。
+已有命令入口 `/release prepare` 同样要求 maintain/admin。普通 Piper 协作权限和领域审查资格在默认分支 `.piper.yml` 中独立配置。`/release status` 可查询发布 PR 状态；部署和 Tag 的最终结果在 Actions 查看。
 
 Piper 创建非 Draft 的 dev → main PR，标题为 `[release] YYYY年M月D日版本发布`，日期按北京时间；merge commit title 使用同一标题，正文为空，不使用 GitHub 自动标题。Bot 回执绑定仓库、PR 编号、创建时间、标题、请求 ID 和 `mergeAfter`，并使用现有 Webhook secret 做 HMAC 签名；复制或修改 Bot 评论不能伪造发布身份，PR 正文或标签本身不能授权自动合并。轮换 Webhook secret 会使旧签名失效，应先结束/取消待发布 PR，轮换后重新创建发布。
 
-重复请求复用未关闭的 Piper 发布 PR，并刷新内容。已有非 Piper PR 时拒绝重复创建或自动接管，提示维护者处理。旧 Piper v1 发布 PR 只有在维护者显式触发后才登记新策略。截止时间始终取 GitHub 的实际 PR 创建时间加两小时，因此旧 PR 被显式登记时可能已经到期。
+重复请求复用未关闭的 Piper 发布 PR，并刷新内容。已有非 Piper PR 时拒绝重复创建或自动接管，提示维护者处理。旧 Piper v1 发布 PR 只有在维护者显式触发后才登记新策略。截止时间始终取 GitHub 的实际 PR 创建时间加两小时，因此旧 PR 被显式登记时可能已经到期。自动合并前复核最新发布请求回执中的操作者权限，Actions 入口还复核回执中的原触发人。失权时由当前具有 maintain/admin 权限的维护者重新发起。已有签名与截止时间继续使用。
 
 比较使用当前 main/base SHA 与 dev/head SHA。说明按合入的 PR 汇总，未关联 PR 的提交单独列出；收集 PR 作者、Commit 作者、Co-authored-by trailers，大小写不敏感地去重，排除 GitHub Bot。通过 GitHub GraphQL Commit.authors 的完整分页获取含私有邮箱在内的已关联作者/共同作者；noreply 邮箱验证用户和数字 ID，公开邮箱通过精确公开 profile 验证。无法可靠映射的身份保留姓名说明，不猜测账号、不暴露邮箱。dev 新提交通过事件或周期扫描更新内容。
 
@@ -42,7 +42,7 @@ GitHub 的 merge 接口仅支持 HEAD 的条件写入，PR 关闭/标签变化�
 
 普通 PR 与 Release 的区别由 Piper 内部策略管理：普通集成仍要求现有人工批准、CI、权限和目标分支规则，并在异步合并请求中显式设置 `bypass_rules: false`；Release 只有在维护者授权、同仓库 dev → main、有效签名回执、截止时间、最新 dev CI/Preview 及取消状态全部满足后，才调用 Merge Commit 接口。普通 `/integrate` 不能把发布 PR 合入 main。
 
-不要把 main 的全局批准数降为零，也不要改动 protect_dev。将当前 main 保护拆成两层，最后验证所有有效规则的叠加结果：
+不要把 main 的全局批准数降为零。dev 的保护设置及切换步骤见[审查策略切换](review-policy-cutover.md)。main 沿用以下两层保护，需核对生效的规则是否同时满足。
 
 - **main 基础规则**：保持禁止删除、禁止 force push、必须 PR、仅 Merge Commit，以及已有的 CI/对话解决等要求；该层的 PR rule 批准数可为 0，但不给 Piper 添加 bypass。
 - **main 人工审查规则**：只匹配 `refs/heads/main`，要求 1 人批准；将现有 Piper App 加入 **For pull requests only** bypass。普通用户和其他 App 仍受一人批准约束；Piper 对普通 PR 保持原审查门槛和禁止 bypass 的请求参数。保留原本组织管理员的例外政策。其他安全规则不要放入 Piper 可绕过的这层。

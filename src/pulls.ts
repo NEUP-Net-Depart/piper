@@ -5,32 +5,15 @@ import { manageStacks } from './stack-management';
 import { mergeFeedback, submitMerge, trackMerge } from './merging';
 import { commitMessage, integratedMessage } from './commits';
 import { GitHub } from './github';
-import { reviewPolicy, syncLabels } from './labels';
+import { matchingRules, syncLabels } from './labels';
+import { changedPaths, filesFor, getPR } from './pr-data';
+import { titleProblem } from './pr-title';
+import { assessReviews, assign, reviewProgress, rotate } from './reviews';
 import { prState } from './records';
 import { integrationNotice, summarize } from './status';
 import { addressUser } from './mentions';
-import {
-  Denied,
-  Retryable,
-  epoch,
-  safeText,
-  type Gate,
-  type PR,
-  type PRState,
-  type Progress,
-  type Review,
-} from './types';
+import { Denied, Retryable, safeText, type Gate, type PR, type PRState, type Progress } from './types';
 export { commitMessage } from './commits';
-
-export const getPR = async (gh: GitHub, number: number) =>
-  gh.observePR(await gh.read<PR>('GET /repos/{owner}/{repo}/pulls/{pull_number}', { pull_number: number }));
-export const filesFor = (gh: GitHub, number: number) =>
-  gh.list<{ filename: string; previous_filename?: string; status: string }>(
-    'GET /repos/{owner}/{repo}/pulls/{pull_number}/files',
-    { pull_number: number },
-  );
-export const reviewsFor = (gh: GitHub, number: number) =>
-  gh.list<Review>('GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews', { pull_number: number });
 
 const CI_STARTUP_GRACE_MS = 5 * 60 * 1000;
 async function observedHeadAt(gh: GitHub, pr: PR) {
@@ -115,49 +98,45 @@ export async function gate(
   pr: PR,
   release = false,
   changedFiles?: Awaited<ReturnType<typeof filesFor>>,
+  displayCI = true,
 ): Promise<Gate> {
   if (release && (await releasePlan(gh, pr))) return releaseGate(gh, pr);
   const cfg = gh.config!;
-  const headSeenAt = await observedHeadAt(gh, pr);
+  const headSeenAt = displayCI ? await observedHeadAt(gh, pr) : undefined;
   const state = await prState(gh, pr);
   const autoRequestValid =
     !(state.integrate_mode === 'auto' && state.integrate_head === pr.head.sha) ||
-    (!!state.integrate_actor && (await gh.maintainer(state.integrate_actor)));
+    (!!state.integrate_actor && (await gh.canManage(state.integrate_actor)));
   const reasons: string[] = [],
     progress: Progress[] = [];
   if (pr.state !== 'open' || pr.merged) reasons.push('PR 已关闭或合并');
-  if (pr.draft) reasons.push('PR 仍为草稿');
+  if (pr.draft) {
+    reasons.push('PR 仍为草稿');
+    progress.push({
+      name: '准备审查',
+      ready: false,
+      detail: '仍为草稿',
+      owner: '作者',
+      action: '代码准备好后，点击 PR 页面上的 Ready for review，开始正式审查。',
+    });
+  }
+  const invalidTitle = titleProblem(gh, pr);
+  if (invalidTitle) reasons.push(invalidTitle);
   progress.push({
-    name: '准备审查',
-    ready: !pr.draft,
-    detail: pr.draft ? '仍为草稿' : '已标记为可审查',
+    name: '标题规范',
+    ready: !invalidTitle,
+    detail: invalidTitle ?? '标题符合规范',
     owner: '作者',
-    action: pr.draft ? '代码准备好后，点击 PR 页面上的 Ready for review，开始正式审查。' : undefined,
   });
   if (pr.mergeable !== true) reasons.push(pr.mergeable === null ? 'GitHub 尚未完成冲突检查' : '存在合并冲突');
-  progress.push({
-    name: '合并冲突',
-    ready: pr.mergeable === true,
-    detail: pr.mergeable === null ? 'GitHub 正在检查' : pr.mergeable ? '没有冲突' : '存在冲突',
-    owner: pr.mergeable === null ? '等待' : '作者',
-    action:
-      pr.mergeable === null
-        ? '等待 GitHub 完成冲突检查。'
-        : !pr.mergeable
-          ? '将目标分支的最新代码合入当前分支，解决冲突后推送到同一 PR。'
-          : undefined,
-  });
-  if (!['clean', 'unstable', 'has_hooks'].includes(pr.mergeable_state))
-    reasons.push(`GitHub 合并状态：${pr.mergeable_state}`);
-  progress.push({
-    name: 'GitHub 分支规则',
-    ready: ['clean', 'unstable', 'has_hooks'].includes(pr.mergeable_state),
-    detail: ['clean', 'unstable', 'has_hooks'].includes(pr.mergeable_state)
-      ? 'GitHub 允许继续核验 CI 和审查'
-      : `等待满足 GitHub 要求（${pr.mergeable_state}）`,
-    owner: '维护者',
-    action: pr.mergeable === null ? undefined : '查看 PR 页面底部的合并区域，按提示补齐分支保护要求。',
-  });
+  const branchAllowed = ['clean', 'unstable', 'has_hooks'].includes(pr.mergeable_state);
+  if (!branchAllowed) reasons.push(`GitHub 合并状态：${pr.mergeable_state}`);
+  const github: Progress = {
+    name: 'GitHub 合并条件',
+    ready: pr.mergeable === true && branchAllowed,
+    detail: 'GitHub 允许继续核验 CI 和审查',
+  };
+  progress.push(github);
   let stack: Awaited<ReturnType<typeof stackFor>> | undefined;
   {
     try {
@@ -197,13 +176,13 @@ export async function gate(
       `目标分支 ${target} 不允许普通集成。普通贡献可使用：${cfg.merge.allowedBases.filter((b) => !cfg.merge.protectedBranches.includes(b) && b !== cfg.release.target).join('、') || '暂无可用分支'}。`,
     );
   if (target === cfg.release.target) reasons.push('发布目标分支必须使用发布流程');
-  progress.push({
-    name: '目标分支',
-    ready: reasons.length === targetStart,
-    detail: target,
-    owner: '维护者',
-    action: `确认 PR 的目标分支；普通贡献使用 ${cfg.merge.allowedBases.filter((b) => !cfg.merge.protectedBranches.includes(b) && b !== cfg.release.target).join('、') || '仓库配置允许的分支'}。`,
-  });
+  if (reasons.length > targetStart)
+    progress.push({
+      name: '目标分支',
+      ready: false,
+      detail: reasons.slice(targetStart).join('；').replace(/。$/, ''),
+      owner: '维护者',
+    });
   const files = changedFiles ?? (await filesFor(gh, pr.number));
   // GitHub caps PR files at 3,000. Never treat a capped response as complete.
   if (files.length >= 3000) {
@@ -216,56 +195,14 @@ export async function gate(
       action: '拆分变更或人工处理文件清单。',
     });
   }
-  const policy = reviewPolicy(cfg, pr, files, state.metadata);
-  const highRisk =
-    policy.highRisk ||
-    files.some((f) =>
-      cfg.merge.highRiskFiles.some(
-        (p) => matches(p, f.filename) || (f.previous_filename && matches(p, f.previous_filename)),
-      ),
-    ) ||
-    pr.labels.some((l) => cfg.merge.highRiskLabels.includes(l.name));
-  const reviews = await reviewsFor(gh, pr.number);
-  const latest = new Map<string, Review>();
-  for (const review of [...reviews].sort((a, b) => a.id - b.id)) {
-    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state))
-      latest.set(review.user.login.toLowerCase(), review);
-  }
-  const approved: string[] = [],
-    requestedChanges: string[] = [],
-    outdated: string[] = [];
-  for (const review of latest.values()) {
-    if (review.user.login.toLowerCase() === pr.user.login.toLowerCase() || review.user.type === 'Bot') continue;
-    if (!(await gh.maintainer(review.user.login))) continue;
-    if (review.state === 'CHANGES_REQUESTED') {
-      reasons.push(`${review.user.login} 要求修改`);
-      requestedChanges.push(review.user.login);
-    }
-    if (review.state === 'APPROVED' && review.commit_id === pr.head.sha) approved.push(review.user.login);
-    if (review.state === 'APPROVED' && review.commit_id !== pr.head.sha) outdated.push(review.user.login);
-  }
-  const minimum = policy.minimum;
-  if (approved.length < minimum)
-    reasons.push(
-      `当前提交需要至少 ${minimum} 位有仓库写权限的人工审查者批准，目前已有 ${approved.length} 位。PR 作者和 Bot 不计入批准人数。`,
-    );
-  progress.push({
-    name: '人工审查',
-    ready: approved.length >= minimum && !requestedChanges.length,
-    detail: `当前提交已获 ${approved.length}/${minimum} 位审查者批准${requestedChanges.length ? `；${requestedChanges.join('、')} 要求修改` : ''}${outdated.length ? `；${outdated.join('、')} 的批准对应旧提交` : ''}`,
-    owner: requestedChanges.length ? '作者' : pr.requested_reviewers.length ? '审查者' : '维护者',
-    action: requestedChanges.length
-      ? '按 Files changed 中的审查意见修改并推送，再请审查者重新审查；普通回复不会解除“要求修改”。'
-      : pr.draft
-        ? undefined
-        : pr.requested_reviewers.length
-          ? '在 Files changed → Review changes 中提交批准或修改意见。'
-          : '当前没有待处理的审查请求。用 /reviewers add 用户名 邀请审查者，或在 GitHub 的 Reviewers 中选择。',
-  });
+  const highRisk = isHighRisk(gh, pr, files);
+  const assessment = await assessReviews(gh, pr, files, state.metadata.requiredReviews);
+  const review = reviewProgress(pr, assessment);
+  reasons.push(...review.reasons);
   const ci = await checkProgress(gh, pr.head.sha, cfg.merge.requiredChecks, headSeenAt);
   reasons.push(...ci.reasons);
-  progress.push(...ci.progress);
-  if (ci.missing && Date.now() < headSeenAt + CI_STARTUP_GRACE_MS && pr.state === 'open') {
+  progress.push(...ci.progress, review.progress);
+  if (ci.missing && headSeenAt !== undefined && Date.now() < headSeenAt + CI_STARTUP_GRACE_MS && pr.state === 'open') {
     gh.ciStartupRefreshes.set(pr.number, { head: pr.head.sha, at: headSeenAt + CI_STARTUP_GRACE_MS });
   } else gh.ciStartupRefreshes.delete(pr.number);
   {
@@ -281,94 +218,62 @@ export async function gate(
       });
     }
   }
-  // Explain known blockers without changing GitHub's merge gate.
-  const branch = progress.find((p) => p.name === 'GitHub 分支规则')!;
-  if (pr.mergeable_state === 'dirty') {
-    branch.detail = '存在合并冲突，解决后重新核对 GitHub 分支规则';
-    const conflict = progress.find((p) => p.name === '合并冲突')!;
-    // The conflict row already tells the author what to do; keep this row in details.
-    branch.owner = conflict.owner === '作者' && !conflict.ready ? undefined : '作者';
-    branch.action = branch.owner ? '将目标分支的最新代码合入当前分支，解决冲突后推送到同一 PR。' : undefined;
+  if (pr.mergeable === false || pr.mergeable_state === 'dirty') {
+    github.detail = '存在合并冲突';
+    github.owner = '作者';
+    github.action = '将目标分支的最新代码合入当前分支，解决冲突后推送到同一 PR。';
   } else if (pr.mergeable_state === 'behind') {
-    branch.owner = '作者';
-    branch.detail = '当前分支落后于目标分支，需要同步后重新检查';
-    branch.action = '将目标分支的最新代码同步到当前分支并推送，等待新提交的检查和审查。';
-  } else if (
-    !branch.ready &&
-    (pr.mergeable === null ||
-      (pr.mergeable_state === 'blocked' &&
-        (ci.reasons.length > 0 || approved.length < minimum || requestedChanges.length > 0)))
-  ) {
-    // Specific check/review rows carry the action or wait; retain the aggregate only in details.
-    branch.owner = undefined;
-    branch.detail =
-      pr.mergeable === null
-        ? '等待 GitHub 完成冲突检查后重新核对分支规则'
-        : '已知检查或审查尚未完成，完成后重新核对 GitHub 分支规则';
-    branch.action = undefined;
+    github.detail = '当前分支落后于目标分支，需要同步后重新检查';
+    github.owner = '作者';
+    github.action = '将目标分支的最新代码同步到当前分支并推送，等待新提交的检查和审查。';
+  } else if (pr.mergeable === null) {
+    github.detail = '等待 GitHub 完成冲突检查后重新核对分支规则';
+    github.owner = '等待';
+  } else if (!branchAllowed) {
+    if (pr.mergeable_state === 'blocked' && (ci.reasons.length || !review.progress.ready))
+      github.detail = '已知检查或审查尚未完成，完成后重新核对 GitHub 分支规则';
+    else {
+      github.detail = `等待满足 GitHub 要求（${pr.mergeable_state}）`;
+      github.owner = '维护者';
+      github.action = '查看 PR 页面底部的合并区域，按提示补齐分支保护要求。';
+    }
   }
-  if (policy.rules.length)
-    progress.push({
-      name: '模块审查要求',
-      ready: approved.length >= minimum,
-      detail: `${policy.rules.map((r) => r.name).join('、')}；至少 ${minimum} 位批准者`,
-    });
-  const labelRules = policy.rules.map((rule) => ({
-    name: rule.name,
-    minimum: Math.max(cfg.merge.minApprovals, rule.minApprovals ?? 0),
-    reviewers: rule.reviewers.length ? rule.reviewers : cfg.reviewers.pool,
-    reason: [
-      rule.titlePrefixes.some((p) => pr.title.toLowerCase().startsWith(p.toLowerCase())) ? '标题前缀匹配' : '',
-      rule.branches.some((p) => matches(p, pr.head.ref)) ? `源分支 ${pr.head.ref}` : '',
-      ...files
-        .filter((f) =>
-          rule.files.some((p) => matches(p, f.filename) || (f.previous_filename && matches(p, f.previous_filename))),
-        )
-        .slice(0, 3)
-        .map((f) => `文件 ${f.filename}${f.previous_filename ? `（原路径 ${f.previous_filename}）` : ''}`),
-    ]
-      .filter(Boolean)
-      .join('；'),
-  }));
   return {
     stack,
     ready: !reasons.length,
     reasons,
-    reviewers: approved.sort(),
-    outdatedReviewers: outdated.sort(),
+    reviewers: assessment.reviewers,
     autoRequestValid,
     highRisk,
     progress,
-    labelRules,
-    reviewDetails: [...latest.values()].map((r) => ({ login: r.user.login, sha: r.commit_id, state: r.state })),
+    review: review.detail,
   };
 }
-export async function integrate(
-  gh: GitHub,
-  number: number,
-  actor: string,
-  expected: string,
-  automatic = false,
-  policyAuto = false,
-) {
+function isHighRisk(gh: GitHub, pr: PR, files: Awaited<ReturnType<typeof filesFor>>) {
+  const config = gh.config!;
+  const riskLabels = new Set(config.merge.highRiskLabels.map((name) => name.toLowerCase()));
+  return (
+    changedPaths(files).some((path) => config.merge.highRiskFiles.some((p) => matches(p, path))) ||
+    [...pr.labels, ...matchingRules(config, pr, files)].some((label) => riskLabels.has(label.name.toLowerCase()))
+  );
+}
+function stackHint(pr: PR) {
+  const hint = pr.stack;
+  return hint ? JSON.stringify([hint.id, hint.number, hint.base.ref, hint.base.sha, hint.size, hint.position]) : '';
+}
+export async function integrate(gh: GitHub, number: number, manualActor: string | null, expected: string) {
   return gh.fresh(async () => {
     await manageStacks(gh);
-    return integrateCurrent(gh, number, actor, expected, automatic, policyAuto);
+    return integrateCurrent(gh, number, manualActor, expected);
   });
 }
-async function integrateCurrent(
-  gh: GitHub,
-  number: number,
-  actor: string,
-  expected: string,
-  automatic: boolean,
-  policyAuto: boolean,
-) {
+async function integrateCurrent(gh: GitHub, number: number, manualActor: string | null, expected: string) {
   const pr = await getPR(gh, number);
+  const automatic = manualActor === null;
+  if (automatic && (pr.state !== 'open' || pr.draft || pr.head.sha !== expected)) return false;
   if (pr.merged) {
-    const previous = await prState(gh, pr),
-      metadata = previous.metadata;
-    if (metadata.tag) await tagPR(gh, pr, metadata.tag);
+    const previous = await prState(gh, pr);
+    await applyPendingTag(gh, pr, previous);
     gh.commandResult =
       previous.integrate_job === gh.job
         ? integratedMessage(gh, pr)
@@ -377,12 +282,16 @@ async function integrateCurrent(
   }
   if (pr.head.sha !== expected)
     throw new Denied('PR 已更新，旧的集成请求已失效。请完成新提交的检查与审查，再发送 /integrate。');
-  const maintainer = await gh.maintainer(actor);
-  if (actor.toLowerCase() !== pr.user.login.toLowerCase() && !maintainer)
-    throw new Denied('集成需要 PR 作者或仓库维护者执行。维护者须具有 write、maintain 或 admin 权限。');
   const state = await prState(gh, pr);
-  if ((automatic || state.integrate_mode === 'auto') && !maintainer)
-    throw new Denied('自动集成需要当前仍有仓库 write、maintain 或 admin 权限。');
+  const request = automatic ? await automaticIntegration(gh, pr, state) : undefined;
+  const actor = request?.actor ?? manualActor;
+  if (!actor) return false;
+  const policyAuto = request?.policy === true;
+  const author = actor.toLowerCase() === pr.user.login.toLowerCase();
+  if (!author && !(await gh.canManage(actor)))
+    throw new Denied('集成需要 PR 作者或仓库维护者执行。维护者须具有 Piper 协作管理权限和仓库写权限。');
+  if (author && state.integrate_mode === 'auto' && !(await gh.canManage(actor)))
+    throw new Denied('自动集成需要当前仍有 Piper 协作管理权限和仓库写权限。');
   if (state.merge && (!state.merge.result || ['unknown', 'enqueued'].includes(state.merge.result.status))) {
     await trackMerge(gh, number);
     gh.commandResult ??= mergeFeedback(state.merge);
@@ -393,7 +302,8 @@ async function integrateCurrent(
     gh.commandResult = mergeFeedback(state.merge);
     return false;
   }
-  const result = await gate(gh, pr);
+  const files = await filesFor(gh, number);
+  const result = await gate(gh, pr, false, files, false);
   if (policyAuto && result.highRisk) return false;
   if (!result.ready) {
     if (!automatic)
@@ -403,7 +313,7 @@ async function integrateCurrent(
         result.reasons.map((x) => `- ${safeText(x)}`).join('\n') +
         (state.integrate_mode === 'auto'
           ? '\n\n新提交会使本次请求失效；可用 `/integrate manual` 或 `/integrate cancel` 取消。'
-          : '\n\n条件满足后请重新发送 `/integrate`；如需等待当前提交自动集成，可由有写权限的作者或维护者使用 `/integrate auto`。');
+          : '\n\n条件满足后请重新发送 `/integrate`；如需等待当前提交自动集成，可由有 Piper 协作管理权限及仓库写权限的维护者使用 `/integrate auto`。');
     return false;
   }
   const commits = await gh.list('GET /repos/{owner}/{repo}/pulls/{pull_number}/commits', { pull_number: number });
@@ -433,13 +343,51 @@ async function integrateCurrent(
         throw new Denied('Head changed during integration；请完成新提交的 CI 和审查后重新发送 /integrate。');
       if (current.base.ref !== pr.base.ref)
         throw new Denied('Target branch changed during integration；请重新核实目标分支。');
+      if (current.title !== pr.title || titleProblem(gh, current))
+        throw new Retryable('PR title changed during integration');
       const latest = await stackFor(gh, current);
       if (latest.fingerprint !== snapshot.fingerprint || latest.waiting.length || latest.blocked)
         throw new Denied('Stack暂停：HEAD、Base 或依赖已变化');
+      await gh.verifyConfig();
+      const latestState = await prState(gh, current);
+      if (latestState.integrate_job !== state.integrate_job || latestState.integration !== state.integration)
+        throw new Retryable('Integration request changed during integration');
+      const review = await assessReviews(gh, current, files, latestState.metadata.requiredReviews);
+      if (
+        reviewProgress(current, review).reasons.length ||
+        JSON.stringify(review.reviewers) !== JSON.stringify(result.reviewers)
+      )
+        throw new Retryable('Review requirements changed during integration');
+      if ((automatic || state.integrate_mode === 'auto' || !author) && !(await gh.canManage(actor)))
+        throw new Denied('集成需要 PR 作者或仓库维护者执行。维护者须具有 Piper 协作管理权限和仓库写权限。');
+      const final = await getPR(gh, number);
+      if (stackHint(final) !== stackHint(current)) throw new Retryable('Stack changed during integration');
+      if (
+        final.head.sha !== expected ||
+        final.base.ref !== pr.base.ref ||
+        final.base.sha !== pr.base.sha ||
+        final.state !== 'open' ||
+        final.draft ||
+        final.merged ||
+        final.mergeable !== true ||
+        !['clean', 'unstable', 'has_hooks'].includes(final.mergeable_state)
+      )
+        throw new Retryable('PR changed during integration');
+      if (final.title !== pr.title || titleProblem(gh, final))
+        throw new Retryable('PR title changed during integration');
+      if (policyAuto && isHighRisk(gh, final, files)) throw new Retryable('PR risk changed during integration');
     },
   );
-  if (merged && metadata.tag) await tagPR(gh, await getPR(gh, number), metadata.tag);
+  if (merged && metadata.tag) await applyPendingTag(gh, await getPR(gh, number), state);
   return merged;
+}
+async function applyPendingTag(gh: GitHub, pr: PR, { metadata }: PRState) {
+  const { tag, tagActor } = metadata;
+  if (!tag || !tagActor) return;
+  await gh.fresh(async () => {
+    await gh.verifyConfig();
+    if (await gh.canManage(tagActor)) await tagPR(gh, pr, tag);
+  });
 }
 export async function tagPR(gh: GitHub, pr: PR, tag: string) {
   if (!pr.merged || !pr.merge_commit_sha) throw new Denied('只能给已合并 PR 创建 Tag');
@@ -491,197 +439,8 @@ export async function welcome(
     addressUser(user, `${message}\n\n[参与指南](${gh.config!.welcome.guide})`),
   );
 }
-export const timelineFor = (gh: GitHub, number: number) =>
-  gh.list('GET /repos/{owner}/{repo}/issues/{issue_number}/timeline', { issue_number: number });
-interface ReviewPlan {
-  selected: string[];
-  at: string;
-}
-function reviewerHistory(gh: GitHub, pr: PR, timeline: any[], reviews: Review[]) {
-  const lastContact = new Map<string, number>();
-  for (const event of timeline)
-    if (['review_requested', 'review_request_removed'].includes(event.event) && event.requested_reviewer?.login) {
-      const login = event.requested_reviewer.login.toLowerCase(),
-        at = Date.parse(event.created_at);
-      lastContact.set(login, Math.max(lastContact.get(login) ?? 0, Number.isFinite(at) ? at : Date.now()));
-    }
-  const latest = new Map<string, Review>();
-  for (const review of [...reviews].sort((a, b) => a.id - b.id)) {
-    const login = review.user.login.toLowerCase(),
-      at = Date.parse(review.submitted_at);
-    if (Number.isFinite(at)) lastContact.set(login, Math.max(lastContact.get(login) ?? 0, at));
-    if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(login, review);
-  }
-  const excluded = new Set([pr.user.login, ...pr.requested_reviewers.map((r) => r.login)].map((x) => x.toLowerCase()));
-  for (const [login, review] of latest)
-    if (
-      review.user.type === 'Bot' ||
-      review.state === 'CHANGES_REQUESTED' ||
-      (review.state === 'APPROVED' && review.commit_id === pr.head.sha)
-    )
-      excluded.add(login);
-  for (const [login, at] of lastContact)
-    if (Date.now() - at < gh.config!.reviewers.rotateHours * 3600000) excluded.add(login);
-  return { excluded, lastContact };
-}
-
-export async function assign(
-  gh: GitHub,
-  pr: PR,
-  specified?: string[],
-  key = gh.job,
-  policy?: ReturnType<typeof reviewPolicy>,
-) {
-  if (pr.draft || pr.state !== 'open') return [];
-  const planKey = 'review-plan:' + key;
-  let plan = await gh.getRecord<ReviewPlan>(pr.number, planKey);
-  if (!plan) {
-    const timeline = await timelineFor(gh, pr.number);
-    const reviews = await reviewsFor(gh, pr.number);
-    const { excluded: exclude, lastContact } = reviewerHistory(gh, pr, timeline, reviews);
-    const candidates: string[] = [];
-    for (const person of specified ?? policy?.pool ?? gh.config!.reviewers.pool) {
-      if (person.toLowerCase() === pr.user.login.toLowerCase()) {
-        if (specified) throw new Denied('不能请求作者审查自己的 PR。请邀请其他有仓库写权限的人工审查者。');
-        else continue;
-      }
-      if ((!specified && exclude.has(person.toLowerCase())) || !(await gh.maintainer(person))) continue;
-      candidates.push(person);
-    }
-    const open = await gh.list<PR>('GET /repos/{owner}/{repo}/pulls', { state: 'open' });
-    const load = (login: string) =>
-      open.reduce(
-        (n, p) => n + Number(p.requested_reviewers.some((r) => r.login.toLowerCase() === login.toLowerCase())),
-        0,
-      );
-    candidates.sort(
-      (a, b) =>
-        Number(lastContact.has(a.toLowerCase())) - Number(lastContact.has(b.toLowerCase())) ||
-        load(a) - load(b) ||
-        (lastContact.get(a.toLowerCase()) ?? 0) - (lastContact.get(b.toLowerCase()) ?? 0) ||
-        a.localeCompare(b),
-    );
-    const selected = candidates.slice(
-      0,
-      specified
-        ? specified.length
-        : Math.max(0, (policy?.count ?? gh.config!.reviewers.count) - pr.requested_reviewers.length),
-    );
-    if (!selected.length) return [];
-    plan = (await gh.record(pr.number, planKey, { selected, at: new Date().toISOString() })) ?? {
-      selected,
-      at: new Date().toISOString(),
-    };
-  }
-  for (const login of plan.selected) {
-    if (!(await gh.maintainer(login)) || login.toLowerCase() === pr.user.login.toLowerCase())
-      throw new Denied('Review assignment plan no longer authorized');
-  }
-  // A successful historical request must not be sent again after the user responded/was removed.
-  const events = await timelineFor(gh, pr.number);
-  const already = plan.selected.every((login) =>
-    events.some(
-      (e) =>
-        e.event === 'review_requested' &&
-        e.requested_reviewer?.login.toLowerCase() === login.toLowerCase() &&
-        Date.parse(e.created_at) >= Date.parse(plan!.at) - 1000,
-    ),
-  );
-  if (already) return plan.selected;
-  const result = await gh.write(
-    'reviewers:' + pr.number + ':' + key,
-    'POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers',
-    { pull_number: pr.number, reviewers: plan.selected },
-    async () => {
-      const current = await getPR(gh, pr.number);
-      return plan!.selected.every((x) =>
-        current.requested_reviewers.some((r) => r.login.toLowerCase() === x.toLowerCase()),
-      )
-        ? current
-        : undefined;
-    },
-  );
-  return result ? plan.selected : [];
-}
-export async function removeReviewer(gh: GitHub, pr: PR, login: string, key: string) {
-  return gh.write(
-    'remove-reviewer:' + pr.number + ':' + login + ':' + key,
-    'DELETE /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers',
-    { pull_number: pr.number, reviewers: [login] },
-    async () => {
-      const current = await getPR(gh, pr.number);
-      return current.requested_reviewers.some((x) => x.login.toLowerCase() === login.toLowerCase())
-        ? undefined
-        : current;
-    },
-  );
-}
-export async function rotate(gh: GitHub, pr: PR, policy?: ReturnType<typeof reviewPolicy>) {
-  if (pr.state !== 'open' || pr.draft) return;
-  const timeline = await timelineFor(gh, pr.number),
-    reviews = await reviewsFor(gh, pr.number);
-  for (const reviewer of [...pr.requested_reviewers]) {
-    const request = timeline
-      .filter(
-        (e) =>
-          e.event === 'review_requested' && e.requested_reviewer?.login.toLowerCase() === reviewer.login.toLowerCase(),
-      )
-      .sort((a, b) => b.id - a.id)[0];
-    if (!request || !Number.isFinite(Date.parse(request.created_at))) continue;
-    const requestedAt = Date.parse(request.created_at) / 1000;
-    if (
-      reviews.some(
-        (r) =>
-          r.user.login.toLowerCase() === reviewer.login.toLowerCase() &&
-          Date.parse(r.submitted_at) / 1000 >= requestedAt,
-      )
-    )
-      continue;
-    const age = epoch() - requestedAt;
-    if (age >= gh.config!.reviewers.rotateHours * 3600) {
-      const key = 'rotation:' + request.id;
-      let transfer = await gh.getRecord<{ replacement: string }>(pr.number, key);
-      if (!transfer) {
-        const { excluded, lastContact } = reviewerHistory(gh, pr, timeline, reviews);
-        const pool = [...(policy?.pool ?? gh.config!.reviewers.pool)].sort(
-          (a, b) =>
-            (lastContact.get(a.toLowerCase()) ?? 0) - (lastContact.get(b.toLowerCase()) ?? 0) || a.localeCompare(b),
-        );
-        for (const person of pool) {
-          if (excluded.has(person.toLowerCase()) || !(await gh.maintainer(person))) continue;
-          transfer = (await gh.record(pr.number, key, { replacement: person })) ?? { replacement: person };
-          break;
-        }
-      }
-      if (!transfer) {
-        await gh.comment(
-          pr.number,
-          'pool-empty:' + request.id,
-          addressUser(
-            { login: reviewer.login, type: 'User' },
-            `审查等待超时，目前没有可用替补。请继续审查；如无法处理，请维护者在新评论中发送 \`/reviewers handoff ${reviewer.login} 新审查者用户名\`（替换最后一个参数，不带 @）安排交接。`,
-          ),
-        );
-        continue;
-      }
-      const selected = await assign(gh, pr, [transfer.replacement], key);
-      if (selected.length) await removeReviewer(gh, pr, reviewer.login, key);
-    } else if (age >= gh.config!.reviewers.remindHours * 3600) {
-      await gh.comment(
-        pr.number,
-        'remind:' + request.id,
-        addressUser(
-          { login: reviewer.login, type: 'User' },
-          `审查请求已等待 ${gh.config!.reviewers.remindHours} 小时。请在 Files changed → Review changes 中提交 Approve（批准）或 Request changes（要求修改）。如无法处理，请维护者用 /reviewers handoff ${reviewer.login} 新审查者用户名 安排交接；发送 /help reviewers 查看用法。`,
-        ),
-      );
-    }
-  }
-}
 async function finishPR(gh: GitHub, pr: PR, state: PRState) {
-  if (pr.merged) {
-    if (state.metadata.tag) await tagPR(gh, pr, state.metadata.tag);
-  }
+  if (pr.merged) await applyPendingTag(gh, pr, state);
   await summarize(gh, pr, await prState(gh, pr));
 }
 export async function refreshPRStatus(gh: GitHub, number: number) {
@@ -717,7 +476,10 @@ async function renderPR(
     current.head.sha !== pr.head.sha ||
     current.base.sha !== pr.base.sha ||
     current.base.ref !== pr.base.ref ||
-    current.state !== pr.state
+    current.title !== pr.title ||
+    current.draft !== pr.draft ||
+    current.state !== pr.state ||
+    current.merged !== pr.merged
   )
     throw new Retryable('PR changed during status refresh');
   await summarize(gh, current, state, result);
@@ -729,14 +491,30 @@ export async function refreshPR(gh: GitHub, number: number, track = true) {
   const pr = await getPR(gh, number),
     state = await prState(gh, pr),
     files = await filesFor(gh, number);
-  if (pr.merged && state.metadata.tag) await tagPR(gh, pr, state.metadata.tag);
+  if (pr.merged) await applyPendingTag(gh, pr, state);
   const result =
     pr.state === 'open'
       ? await gate(gh, pr, gh.config!.release.enabled && pr.base.ref === gh.config!.release.target, files)
       : undefined;
   return renderPR(gh, pr, state, result, files);
 }
-export async function reconcilePR(gh: GitHub, number: number, renderAll = false): Promise<boolean> {
+async function automaticIntegration(gh: GitHub, pr: PR, state: PRState) {
+  if (
+    state.integrate_mode === 'auto' &&
+    state.integrate_head === pr.head.sha &&
+    state.integrate_actor &&
+    (await gh.canManage(state.integrate_actor))
+  )
+    return { actor: state.integrate_actor, policy: false };
+  if (gh.config!.merge.auto && (await gh.canManage(pr.user.login))) return { actor: pr.user.login, policy: true };
+}
+
+export async function reconcilePR(
+  gh: GitHub,
+  number: number,
+  renderAll = false,
+  deferIntegration?: (head: string) => Promise<void>,
+): Promise<boolean> {
   await trackMerge(gh, number);
   await manageStacks(gh);
   let pr = await getPR(gh, number);
@@ -749,10 +527,12 @@ export async function reconcilePR(gh: GitHub, number: number, renderAll = false)
   const filesHead = pr.head.sha,
     filesBase = pr.base.sha;
   const files = await filesFor(gh, number);
-  const policy = reviewPolicy(gh.config!, pr, files);
   if (!(await releasePlan(gh, pr))) {
-    await rotate(gh, pr, policy);
-    await assign(gh, pr, undefined, gh.job, policy);
+    await rotate(gh, pr, files);
+    pr = await getPR(gh, number);
+    if (pr.head.sha !== filesHead || pr.base.sha !== filesBase)
+      throw new Retryable('PR changed during review reconciliation');
+    await assign(gh, pr, files);
   }
   pr = await getPR(gh, number);
   const state = await prState(gh, pr);
@@ -768,35 +548,19 @@ export async function reconcilePR(gh: GitHub, number: number, renderAll = false)
     releasePR,
     pr.head.sha === filesHead && pr.base.sha === filesBase ? files : undefined,
   );
-  if (renderAll) {
-    if (!releasePR && result.ready) {
-      if (
-        result.autoRequestValid &&
-        state.integrate_mode === 'auto' &&
-        state.integrate_head === pr.head.sha &&
-        state.integrate_actor
-      ) {
-        await integrate(gh, number, state.integrate_actor, pr.head.sha, true);
-        return refreshPR(gh, number);
-      }
-      if (gh.config!.merge.auto && !result.highRisk && (await gh.maintainer(pr.user.login))) {
-        await integrate(gh, number, pr.user.login, pr.head.sha, true, true);
-        return refreshPR(gh, number);
-      }
+  const request = !releasePR && result.ready ? await automaticIntegration(gh, pr, state) : undefined;
+  if (request && (!request.policy || !result.highRisk)) {
+    if (deferIntegration) {
+      await deferIntegration(pr.head.sha);
+      return false;
     }
-    return renderPR(gh, pr, state, result, pr.head.sha === filesHead && pr.base.sha === filesBase ? files : undefined);
+    if (!renderAll) await summarize(gh, pr, state, result);
+    const merged = await integrate(gh, number, null, pr.head.sha);
+    return renderAll ? refreshPR(gh, number) : merged;
   }
+  if (renderAll)
+    return renderPR(gh, pr, state, result, pr.head.sha === filesHead && pr.base.sha === filesBase ? files : undefined);
   await summarize(gh, pr, state, result);
-  if (releasePR) return false;
-  if (
-    result.autoRequestValid &&
-    state.integrate_mode === 'auto' &&
-    state.integrate_head === pr.head.sha &&
-    state.integrate_actor
-  )
-    return integrate(gh, number, state.integrate_actor, pr.head.sha, true);
-  if (gh.config!.merge.auto && result.ready && !result.highRisk && (await gh.maintainer(pr.user.login)))
-    return integrate(gh, number, pr.user.login, pr.head.sha, true, true);
   return false;
 }
 

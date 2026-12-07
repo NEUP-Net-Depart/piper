@@ -9,6 +9,7 @@ interface PendingJob {
 }
 const views = new Set<Job['kind']>(['reconcile', 'status', 'labels', 'notice']);
 function group(job: Job) {
+  if (job.phase) return undefined;
   if (views.has(job.kind)) return 'pr';
   if (job.kind === 'scan') return 'scan';
   if (job.releaseRunId) return undefined;

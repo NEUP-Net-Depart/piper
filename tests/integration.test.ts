@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import worker, { app } from '../src/index';
 import { processJob, tick } from '../src/worker';
-import { assign, rotate, welcome } from '../src/pulls';
+import { welcome } from '../src/pulls';
+import { assign, rotate } from '../src/reviews';
 import { GitHub } from '../src/github';
 import { sha256, type Env, type Job } from '../src/types';
 import { fixture, FakeGitHub, repo, testEnv } from './fixtures';
@@ -72,6 +73,36 @@ describe('database-free webhook and Queue ingress', () => {
     );
     expect(jobs(e)).toHaveLength(1);
   });
+  it('converges title edits, labels and the merge gate without invalidating the current approval', async () => {
+    const { env, api } = await fixture();
+    api.config += 'labels:\n  - {name: bug, titleTypes: [fix]}\n  - {name: refactor, titleTypes: [refactor]}\n';
+    const edit = async (title: string, previous: string) => {
+      api.pr.title = title;
+      expect(
+        (await webhook(JSON.stringify({ ...event(), action: 'edited', changes: { title: { from: previous } } }), env))
+          .status,
+      ).toBe(202);
+      expect(await processJob(env, jobs(env).at(-1)!, api)).toBe('ack');
+    };
+    await edit('[fix] repair booking', 'Initial title');
+    expect(api.pr.labels.map((l) => l.name)).toEqual(expect.arrayContaining(['bug', 'ready']));
+    const approval = structuredClone(api.reviews);
+    await edit('fix: repair booking', '[fix] repair booking');
+    expect(api.pr.body).toContain('标题格式应为');
+    expect(api.pr.body).toContain('当前提交已获 1/1 位审查者批准');
+    expect(api.pr.labels.map((l) => l.name)).toEqual(['rfr']);
+    const commentCount = api.comments.length;
+    expect(await processJob(env, jobs(env).at(-1)!, api)).toBe('ack');
+    expect(api.comments).toHaveLength(commentCount);
+    await edit('[refactor] repair booking', 'fix: repair booking');
+    expect(api.pr.body).toContain('标题规范：标题符合规范');
+    expect(api.pr.body).toContain('当前提交已获 1/1 位审查者批准');
+    expect(api.pr.labels.map((l) => l.name).sort()).toEqual(['ready', 'refactor']);
+    expect(api.reviews).toEqual(approval);
+    expect(api.pr.head.sha).toBe('abc123');
+    expect(api.comments).toHaveLength(commentCount);
+    expect(api.writes().filter((c) => c.route.includes('/pulls/') && c.args.title !== undefined)).toHaveLength(0);
+  });
   it('still handles other Bot edits and Piper PR lifecycle events', async () => {
     const e = testEnv();
     await webhook(JSON.stringify({ ...event(), action: 'edited', sender: { login: 'other[bot]', type: 'Bot' } }), e);
@@ -132,7 +163,7 @@ describe('database-free webhook and Queue ingress', () => {
   it('sends compact jobs and reconciles duplicate deliveries after a cold start', async () => {
     const e = testEnv(),
       api = new FakeGitHub();
-    api.config += 'labels:\n  - name: bug\n    titlePrefixes: ["fix:"]';
+    api.config += 'labels:\n  - name: bug\n    titleTypes: [fix]';
     const payload = JSON.stringify({ ...event(), largeUnusedField: 'x'.repeat(200000) });
     expect((await webhook(payload, e)).status).toBe(202);
     expect((await webhook(payload, e, 'pull_request', undefined, 'other-delivery-1234')).status).toBe(202);
@@ -293,7 +324,7 @@ describe('database-free webhook and Queue ingress', () => {
     };
     expect(await processJob(e, job, api)).toBe('ack');
     expect(api.writes()).toHaveLength(0);
-    expect(api.calls.find((x) => x.route.includes('/contents/'))?.args.ref).toBe('main');
+    expect(api.calls.find((x) => x.route.includes('/contents/'))?.args.ref).toBe('refs/heads/main');
   });
   it('command receipts stop replays after labels are changed by humans', async () => {
     const e = testEnv(),
@@ -370,7 +401,7 @@ describe('native receipts and controls', () => {
     api.pr.user = { login: 'contributor', type: 'User' };
     api.reviews = [];
     api.permissions.reviewer = 'write';
-    api.config = 'enabled: true\ndryRun: false\nreviewers:\n  pool: [reviewer]\n  count: 1';
+    api.config = 'enabled: true\ndryRun: false\nreviewers:\n  people: [{login: reviewer, domains: ["*"]}]';
     const job: Job = {
       id: 'public-pr',
       repo,
@@ -416,7 +447,9 @@ describe('native receipts and controls', () => {
 });
 describe('timeline based reviewer lifecycle', () => {
   it('requests, reminds at 24h and rotates at 48h across cold starts', async () => {
-    const { gh, api } = await fixture('reviewers:\n  pool: [alice,bob,carol]\n  count: 1');
+    const { gh, api } = await fixture(
+      'reviewers:\n  people: [{login: alice, domains: ["*"]}, {login: bob, domains: ["*"]}, {login: carol, domains: ["*"]}]',
+    );
     api.reviews = [];
     await assign(gh, api.pr);
     expect(api.pr.requested_reviewers).toEqual([{ login: 'bob' }]);

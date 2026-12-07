@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { gate, getPR, integrate } from '../src/pulls';
+import { getPR } from '../src/pr-data';
+import { gate, integrate } from '../src/pulls';
 import { processJob, tick } from '../src/worker';
 import { prState } from '../src/records';
 import type { Job } from '../src/types';

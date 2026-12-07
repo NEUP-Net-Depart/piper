@@ -62,10 +62,8 @@ export async function releasePlan(gh: GitHub, pr: PR): Promise<ReleasePlan | und
   return plan;
 }
 export async function releaseMaintainer(gh: GitHub, login: string) {
-  const permission = await gh.read('GET /repos/{owner}/{repo}/collaborators/{username}/permission', {
-    username: login,
-  });
-  return ['maintain', 'admin'].includes(permission.role_name ?? permission.permission);
+  const access = await gh.humanAccess(login);
+  return ['maintain', 'admin'].includes(access?.role_name ?? access?.permission);
 }
 export async function releaseCancelled(gh: GitHub, pr: PR) {
   if (await gh.getRecord(pr.number, 'release-cancelled:v2')) return true;
@@ -139,7 +137,8 @@ export async function releaseGate(gh: GitHub, pr: PR, waitForDeadline = true): P
   const reasons: string[] = [];
   if (!gh.config!.release.enabled || !plan) reasons.push('请使用 Piper 创建并登记的 dev → main 发布 PR');
   if (pr.state !== 'open' || pr.merged || pr.draft) reasons.push('发布 PR 必须处于正式、未关闭状态');
-  if (plan && !(await gh.getRecord(pr.number, 'release-armed:v2'))) reasons.push('正在登记发布');
+  const armed = plan && (await gh.getRecord(pr.number, 'release-armed:v2'));
+  if (plan && !armed) reasons.push('正在登记发布');
   if (plan && (await releaseCancelled(gh, pr))) reasons.push('自动发布已取消');
   if (plan && waitForDeadline && Date.now() < Date.parse(plan.mergeAfter)) reasons.push('等待合并时间');
   if (pr.mergeable !== true || ['dirty', 'behind', 'unknown', 'draft'].includes(pr.mergeable_state))
@@ -148,6 +147,19 @@ export async function releaseGate(gh: GitHub, pr: PR, waitForDeadline = true): P
     const source = await gh.read('GET /repos/{owner}/{repo}/git/ref/{ref}', { ref: 'heads/dev' });
     if (source.object.sha !== pr.head.sha) reasons.push('dev 已更新，等待 PR 同步');
     else reasons.push(...(await devVerification(gh, pr.head.sha)));
+  }
+  if (plan && waitForDeadline && pr.state === 'open' && armed) {
+    // Reuse the trusted request receipt. A new explicit request can reauthorize the signed plan.
+    const request = (await gh.records(pr.number)).filter((r) => r.key.startsWith('release-request:')).at(-1);
+    const { actor, workflowActor } = (request?.value as { actor?: unknown; workflowActor?: unknown }) ?? {};
+    if (
+      typeof actor !== 'string' ||
+      !(await releaseMaintainer(gh, actor)) ||
+      (workflowActor !== undefined &&
+        workflowActor !== actor &&
+        (typeof workflowActor !== 'string' || !(await releaseMaintainer(gh, workflowActor))))
+    )
+      reasons.push('发布入口需要 maintain / admin 维护者权限');
   }
   return {
     ready: !reasons.length,

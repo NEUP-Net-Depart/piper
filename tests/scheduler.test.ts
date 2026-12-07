@@ -91,6 +91,24 @@ describe('resource task coordination', () => {
     ]);
   });
 
+  it('does not coalesce an automatic integration phase with status refreshes on either side', async () => {
+    const seen: Job[] = [];
+    const scheduler = new JobScheduler(async (task) => {
+      seen.push(task);
+      return 'ack';
+    });
+    await Promise.all([
+      scheduler.submit(job('before', 'status')),
+      scheduler.submit(job('automatic', 'reconcile', { phase: 'integrate', head: 'abc123' })),
+      scheduler.submit(job('after', 'status')),
+    ]);
+    expect(seen).toMatchObject([
+      { id: 'before', kind: 'status' },
+      { id: 'automatic', kind: 'reconcile', phase: 'integrate', head: 'abc123' },
+      { id: 'after', kind: 'status' },
+    ]);
+  });
+
   it('shares a failed computation with all covered messages and keeps later commands runnable', async () => {
     const run = vi.fn(async (task: Job) => {
       if (task.kind !== 'command') throw new Error('GitHub offline');

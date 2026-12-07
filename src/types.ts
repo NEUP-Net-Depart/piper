@@ -86,14 +86,15 @@ export interface Metadata {
   author?: Identity;
   contributors?: Identity[];
   tag?: string;
+  tagActor?: string;
   requiredReviews?: number;
   labels?: Record<string, { name: string; mode: 'add' | 'remove' | 'auto'; at: string }>;
 }
 export interface Review {
   id: number;
-  user: { login: string; type: string };
+  user: { login: string; type: string } | null;
   state: string;
-  commit_id: string;
+  commit_id: string | null;
   submitted_at: string;
 }
 export interface Progress {
@@ -110,10 +111,12 @@ export interface Gate {
   reviewers: string[];
   highRisk: boolean;
   progress: Progress[];
-  outdatedReviewers?: string[];
   autoRequestValid?: boolean;
-  reviewDetails?: { login: string; sha: string; state: string }[];
-  labelRules?: { name: string; reason: string; minimum: number; reviewers: string[] }[];
+  review?: {
+    domains: { name: string; approved: string[]; eligible: boolean }[];
+    pending: string[];
+    advisory: string[];
+  };
 }
 export class Denied extends Error {}
 export class Retryable extends Error {}
