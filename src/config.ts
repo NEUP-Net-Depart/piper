@@ -99,12 +99,13 @@ export const configSchema = z
           .array(z.object({ name: identifier, files: z.array(pattern).min(1) }).strict())
           .max(20)
           .default([]),
+        supportingFiles: z.array(pattern).default([]),
         autoAssign: z.boolean().default(true),
         remindHours: z.number().min(1).max(168).default(24),
         rotateHours: z.number().min(2).max(336).default(48),
       })
       .strict()
-      .default({ people: [], domains: [], autoAssign: true, remindHours: 24, rotateHours: 48 }),
+      .default({ people: [], domains: [], supportingFiles: [], autoAssign: true, remindHours: 24, rotateHours: 48 }),
     collaboration: z
       .object({ managers: z.array(login).max(30).default([]) })
       .strict()

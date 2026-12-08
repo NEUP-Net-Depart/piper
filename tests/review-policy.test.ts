@@ -56,6 +56,13 @@ const cases = [
   { author: contributor, change: 'infrastructure', files: [infrastructureFile], requests: [global], ready: true },
   {
     author: contributor,
+    change: 'infrastructure with supporting tests',
+    files: [infrastructureFile, { filename: 'tests/booking.test.ts' }],
+    requests: [global],
+    ready: true,
+  },
+  {
+    author: contributor,
     change: 'mixed',
     files: [businessFile, infrastructureFile],
     requests: [global, business],
@@ -97,11 +104,28 @@ describe('the appointment repository policy', () => {
     ])
       expect(reviewDomains(config, [{ filename }]), filename).toEqual(['infrastructure']);
     expect(
-      reviewDomains(config, [{ filename: 'src/new.ts', previous_filename: '.github/old.yml', status: 'renamed' }]),
+      reviewDomains(config, [{ filename: 'src/new.ts', previous_filename: 'tests/tools/old.ts', status: 'renamed' }]),
     ).toEqual(['infrastructure', 'business']);
     expect(
       reviewDomains(config, [{ filename: 'src/new.ts', previous_filename: 'unclassified.data', status: 'renamed' }]),
     ).toEqual(['business', 'unknown']);
+  });
+
+  it('keeps unknown rename paths and the infra domain when both match supportingFiles', () => {
+    const config = parseConfig(
+      '{}',
+      `reviewers:
+  domains:
+    - {name: infra, files: ['tests/tools/**']}
+    - {name: business, files: ['tests/*.test.ts']}
+  supportingFiles: ['tests/**']`,
+    );
+    expect(
+      reviewDomains(config, [
+        { filename: 'tests/booking.test.ts', previous_filename: 'tests/unclassified.data', status: 'renamed' },
+        { filename: 'tests/tools/verify.ts' },
+      ]),
+    ).toEqual(['infra', 'unknown']);
   });
 
   it('requires a global reviewer for an unclassified change', async () => {
@@ -292,6 +316,25 @@ describe('review and collaboration authorization', () => {
       api.calls.findIndex((c) => c.route === remove),
     );
     expect((await gate(gh, api.pr, false, api.files, false)).reasons).toContain('部分领域仍需分别批准');
+  });
+
+  it('rotates an infrastructure review while retaining risk from a renamed supporting file', async () => {
+    const files = [
+      { filename: 'scripts/verify.ts' },
+      { filename: 'tests/booking.test.ts', previous_filename: 'tests/auth.test.ts', status: 'renamed' },
+    ];
+    const { gh, api } = await appointmentFixture(contributor, files);
+    api.config = api.config.replace(
+      '      domains: [business]',
+      '      domains: [business]\n    - login: carol\n      domains: [infrastructure]',
+    );
+    await gh.loadConfig();
+    api.pr.requested_reviewers = [{ login: global }];
+    api.timeline = [requested(global, 49)];
+    await rotate(gh, api.pr);
+    expect(api.pr.requested_reviewers).toEqual([{ login: 'carol' }]);
+    api.reviews = [review('carol', 1)];
+    expect(await gate(gh, api.pr, false, files, false)).toMatchObject({ ready: true, highRisk: true });
   });
 
   it('keeps the existing Backport title for Piper PRs only, while still applying review and CI', async () => {

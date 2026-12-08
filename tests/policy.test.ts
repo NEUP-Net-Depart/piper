@@ -11,7 +11,9 @@ import { Denied } from '../src/types';
 
 describe('configuration and commands', () => {
   it('defaults to disabled dry-run and safely merges per-repository rules', () => {
-    expect(parseConfig('{}', '').enabled).toBe(false);
+    const defaults = parseConfig('{}', '');
+    expect(defaults.enabled).toBe(false);
+    expect(defaults.reviewers.supportingFiles).toEqual([]);
     const c = parseConfig('{"merge":{"requiredChecks":["ci"]}}', 'enabled: true\nmerge:\n  minApprovals: 2');
     expect(c.merge.requiredChecks).toEqual(['ci']);
     expect(c.merge.minApprovals).toBe(2);
@@ -22,6 +24,7 @@ describe('configuration and commands', () => {
     'merge:\n  minApprovals: 0',
     '__proto__: {enabled: true}',
     'unknown: true',
+    'reviewers:\n  supportingFiles: [""]',
     'reviewers:\n  remindHours: 49\n  rotateHours: 48',
     'release:\n  timezone: nonsense',
     'backport:\n  targets: ["../main"]',

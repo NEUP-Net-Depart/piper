@@ -168,6 +168,7 @@ reviewers:
   domains:
     - {name: infrastructure, files: ['.github/**', '.piper.yml', 'migrations/**']}
     - {name: business, files: ['src/**', 'tests/**', '**/*.md']}
+  supportingFiles: ['tests/**']
   autoAssign: true
   remindHours: 24
   rotateHours: 48
@@ -219,6 +220,7 @@ release:
 | `title.types` | 默认 `[feat, fix, refactor, perf, ci, docs, test, chore, sync]`。普通 PR 使用 `[type] 描述`，类型区分大小写，描述不能为空 |
 | `reviewers.people` | 默认 `[]`，最多 30 人。`login` 使用 GitHub 用户名（不带 `@`，忽略大小写），`domains` 列出授权范围。`['*']` 授权全部领域，包括未知领域 |
 | `reviewers.domains` | 默认 `[]`，最多 20 个领域。每条规则填写唯一 `name` 和 `files`，按顺序取首个匹配。保留 `unknown` 表示未匹配的路径 |
+| `reviewers.supportingFiles` | 默认 `[]`，填写辅助文件的路径 glob。普通辅助文件跟随同一 PR 的其他文件，只有普通辅助文件时按原领域规则匹配 |
 | `reviewers.autoAssign` | 默认 `true`。设为 `false` 时暂停新任务的自动分配，已有审查请求仍可提醒和轮换，批准要求继续生效 |
 | `collaboration.managers` | 默认 `[]`，最多 30 人。指定可管理审查和集成的人工操作者，执行时仍须有仓库写权限。正式 Reviewer 不会自动获得协作管理权限 |
 | `reviewers.remindHours` | 默认 `24`，范围 1–168 小时；未回应时提醒 |
@@ -269,6 +271,8 @@ Stack 按最终目标检查 `merge.allowedBases`，每次只集成没有未合�
 ### 审查领域与自动标签
 
 每条变更路径按 `reviewers.domains` 的顺序取首个匹配，重命名分别检查旧路径和新路径。`unknown` 须由全局审查者覆盖。每个涉及领域都须有当前 HEAD 的有效批准。Piper 要求尽可能由不同的合格审查者分别覆盖不同领域，人数不足时才共用一位具备资格的审查者。`merge.minApprovals` 和 `/reviewers 数字` 可要求更多有效批准。负载、提醒、轮换及人工交接只影响请求安排。无合格审查者时，Progress 提示维护者处理，集成保持阻塞。
+
+命中 `reviewers.supportingFiles` 的路径归入 `infrastructure`、`infra` 或 `unknown` 时，仍按原领域计入。高风险规则检查完整的变更路径。
 
 批准资格随当前仓库写权限和领域授权复核。有仓库写权限的人工非作者提交的有效修改请求阻止集成，直到后续有效审查、GitHub 撤销或写权限收回。`/reviewers add 用户名` 可邀请有写权限的人工审查者提供参考意见。无对应领域资格的审查不计入 Piper 必要批准。GitHub 自身的分支规则仍独立生效。
 

@@ -10,11 +10,22 @@ const lower = (login: string) => login.toLowerCase();
 const reviewOpen = (pr: PR) => pr.state === 'open' && !pr.draft && !pr.merged;
 
 export function reviewDomains(config: Config, files: ChangedFile[]) {
-  const rules = config.reviewers.domains;
-  const active = new Set(
-    changedPaths(files).map((path) => rules.find((r) => r.files.some((p) => matches(p, path)))?.name ?? 'unknown'),
-  );
-  if (!active.size) active.add('unknown');
+  const { domains: rules, supportingFiles } = config.reviewers;
+  const matched = new Set<string>();
+  const required = new Set<string>();
+  for (const path of changedPaths(files)) {
+    const domain = rules.find((r) => r.files.some((p) => matches(p, path)))?.name ?? 'unknown';
+    matched.add(domain);
+    if (
+      domain === 'infrastructure' ||
+      domain === 'infra' ||
+      domain === 'unknown' ||
+      !supportingFiles.some((p) => matches(p, path))
+    )
+      required.add(domain);
+  }
+  if (!matched.size) return ['unknown'];
+  const active = required.size ? required : matched;
   return [...rules.map((r) => r.name), 'unknown'].filter((name) => active.has(name));
 }
 

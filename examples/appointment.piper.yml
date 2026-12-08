@@ -72,6 +72,7 @@ reviewers:
         - 'warranty-verifier/**'
         - 'docs/**'
         - 'README.md'
+  supportingFiles: ['tests/**']
   autoAssign: true
   remindHours: 24
   rotateHours: 48

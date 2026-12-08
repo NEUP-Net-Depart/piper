@@ -11,6 +11,7 @@
   "reviewers": {
     "people": [],
     "domains": [],
+    "supportingFiles": [],
     "autoAssign": true,
     "remindHours": 24,
     "rotateHours": 48
